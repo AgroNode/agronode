@@ -138,6 +138,8 @@ type SeriesQuery struct {
 	End       *time.Time
 	// LatestPerSensor returns only the newest point per sensor and device.
 	LatestPerSensor bool
+	// Limit keeps only the newest points; zero means no limit.
+	Limit int
 }
 
 type seriesTable struct {
@@ -178,6 +180,10 @@ func (store *SensorSeriesStore) Query(ctx context.Context, q SeriesQuery) ([]Ser
 			db = db.Where("time <= ?", *q.End)
 		}
 
+		if q.Limit > 0 {
+			db = db.Limit(q.Limit)
+		}
+
 		var rows []struct {
 			DeviceID string
 			Value    float64
@@ -200,5 +206,8 @@ func (store *SensorSeriesStore) Query(ctx context.Context, q SeriesQuery) ([]Ser
 	}
 
 	sort.SliceStable(points, func(i, j int) bool { return points[i].Time.After(points[j].Time) })
+	if q.Limit > 0 && len(points) > q.Limit {
+		points = points[:q.Limit]
+	}
 	return points, nil
 }

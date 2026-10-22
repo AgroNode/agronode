@@ -92,6 +92,17 @@ func (repository *GormTelemetryRepository) ListByDeviceIDWithDateRange(context c
 	return repository.listForDevice(context, SeriesQuery{DeviceIDs: []string{deviceID}, Start: dateRange.StartDate, End: dateRange.EndDate})
 }
 
+// ListHistory returns the newest readings that match the filter, newest first.
+func (repository *GormTelemetryRepository) ListHistory(context context.Context, deviceID string, filter HistoryFilter) ([]models.TelemetryReading, error) {
+	return repository.listForDevice(context, SeriesQuery{
+		DeviceIDs: []string{deviceID},
+		SensorID:  filter.SensorID,
+		Start:     filter.StartDate,
+		End:       filter.EndDate,
+		Limit:     filter.Limit,
+	})
+}
+
 func (repository *GormTelemetryRepository) listForDevice(context context.Context, query SeriesQuery) ([]models.TelemetryReading, error) {
 	visible, err := repository.deviceVisible(context, query.DeviceIDs[0])
 	if err != nil {

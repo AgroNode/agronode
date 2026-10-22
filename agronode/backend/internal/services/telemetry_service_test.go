@@ -18,8 +18,9 @@ import (
 )
 
 type telemetryRepositoryStub struct {
-	saved     []models.TelemetryReading
-	saveError error
+	historyFilter repositories.HistoryFilter
+	saved         []models.TelemetryReading
+	saveError     error
 }
 
 type domainTelemetryRepositoryStub struct {
@@ -151,6 +152,26 @@ func (repository *telemetryRepositoryStub) ListByDeviceIDAndSensorID(context.Con
 
 func (repository *telemetryRepositoryStub) ListByDeviceIDWithDateRange(_ context.Context, _ string, _ repositories.DateRange) ([]models.TelemetryReading, error) {
 	return nil, nil
+}
+
+func (repository *telemetryRepositoryStub) ListHistory(_ context.Context, _ string, filter repositories.HistoryFilter) ([]models.TelemetryReading, error) {
+	repository.historyFilter = filter
+	return nil, nil
+}
+
+func TestTelemetryService_HistoryHonoursDatesWithoutPeriod(t *testing.T) {
+	repository := &telemetryRepositoryStub{}
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+
+	if _, err := NewTelemetryService(repository, nil).GetTelemetryHistory(context.Background(), "esp32-lab", "humidity", "", &start, &end, 5); err != nil {
+		t.Fatal(err)
+	}
+
+	filter := repository.historyFilter
+	if filter.StartDate != &start || filter.EndDate != &end || filter.SensorID != "humidity" || filter.Limit != 5 {
+		t.Fatalf("unexpected filter %#v", filter)
+	}
 }
 
 func (repository *telemetryRepositoryStub) GetLatestByDeviceID(context.Context, string) (models.TelemetryReading, error) {

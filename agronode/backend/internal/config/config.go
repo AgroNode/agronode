@@ -1,6 +1,8 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"strconv"
@@ -8,7 +10,16 @@ import (
 	"time"
 )
 
+const (
+	defaultSessionSecret   = "dev-session-secret"
+	defaultLoginPassword   = "admin123"
+	defaultDBPassword      = "postgres"
+	minSessionSecretLength = 32
+	minLoginPasswordLength = 12
+)
+
 type Config struct {
+	AppEnv                      string
 	AppPort                     string
 	LogLevel                    string
 	LogFormat                   string
@@ -48,14 +59,15 @@ type Config struct {
 
 func Load() Config {
 	return Config{
+		AppEnv:                      getEnv("APP_ENV", "dev"),
 		AppPort:                     getEnv("APP_PORT", "8080"),
 		LogLevel:                    getEnv("LOG_LEVEL", "info"),
 		LogFormat:                   getEnv("LOG_FORMAT", "json"),
 		LogService:                  getEnv("LOG_SERVICE", "agronode-backend"),
 		LogEnvironment:              getEnv("LOG_ENV", "dev"),
-		SessionSecret:               getEnv("SESSION_SECRET", "dev-session-secret"),
+		SessionSecret:               getEnv("SESSION_SECRET", defaultSessionSecret),
 		FrontendLoginEmail:          getEnv("FRONTEND_LOGIN_EMAIL", "admin@agronode.local"),
-		FrontendLoginPassword:       getEnv("FRONTEND_LOGIN_PASSWORD", "admin123"),
+		FrontendLoginPassword:       getEnv("FRONTEND_LOGIN_PASSWORD", defaultLoginPassword),
 		FrontendOrganizationID:      getEnvUint("FRONTEND_ORGANIZATION_ID", 1),
 		OrganizationLoginEmail:      getEnv("ORGANIZATION_LOGIN_EMAIL", ""),
 		OrganizationLoginPassword:   getEnv("ORGANIZATION_LOGIN_PASSWORD", ""),
@@ -63,12 +75,12 @@ func Load() Config {
 		DBHost:                      getEnv("DB_HOST", "postgres"),
 		DBPort:                      getEnv("DB_PORT", "5432"),
 		DBUser:                      getEnv("DB_USER", "postgres"),
-		DBPassword:                  getEnv("DB_PASSWORD", "postgres"),
+		DBPassword:                  getEnv("DB_PASSWORD", defaultDBPassword),
 		DBName:                      getEnv("DB_NAME", "agronode"),
 		TSDBHost:                    getEnv("TSDB_HOST", "timescaledb"),
 		TSDBPort:                    getEnv("TSDB_PORT", "5432"),
 		TSDBUser:                    getEnv("TSDB_USER", "postgres"),
-		TSDBPassword:                getEnv("TSDB_PASSWORD", "postgres"),
+		TSDBPassword:                getEnv("TSDB_PASSWORD", defaultDBPassword),
 		TSDBName:                    getEnv("TSDB_NAME", "agronode_ts"),
 		MQTTBroker:                  getEnv("MQTT_BROKER", "tcp://mosquitto:1883"),
 		MQTTTopic:                   getEnv("MQTT_TOPIC", "agronode/#"),
@@ -84,6 +96,29 @@ func Load() Config {
 		AdminChatLLMSystemPrompt:    getEnv("ADMIN_CHAT_LLM_SYSTEM_PROMPT", "You are AgroNode Admin Assistant. Keep answers short, practical, and focused on device telemetry, triggers, MQTT, and operations."),
 		AdminChatLLMTimeoutSeconds:  getEnvInt("ADMIN_CHAT_LLM_TIMEOUT_SECONDS", 20),
 	}
+}
+
+// Validate rejects the publicly known development secrets when APP_ENV=production.
+func (cfg Config) Validate() error {
+	if !strings.EqualFold(strings.TrimSpace(cfg.AppEnv), "production") {
+		return nil
+	}
+
+	var problems []error
+	if cfg.SessionSecret == defaultSessionSecret || len(cfg.SessionSecret) < minSessionSecretLength {
+		problems = append(problems, fmt.Errorf("SESSION_SECRET must be a private value of at least %d characters", minSessionSecretLength))
+	}
+	if cfg.FrontendLoginPassword == defaultLoginPassword || len(cfg.FrontendLoginPassword) < minLoginPasswordLength {
+		problems = append(problems, fmt.Errorf("FRONTEND_LOGIN_PASSWORD must be a private value of at least %d characters", minLoginPasswordLength))
+	}
+	if cfg.DBPassword == defaultDBPassword {
+		problems = append(problems, errors.New("DB_PASSWORD must not be the default"))
+	}
+	if cfg.TSDBPassword == defaultDBPassword {
+		problems = append(problems, errors.New("TSDB_PASSWORD must not be the default"))
+	}
+
+	return errors.Join(problems...)
 }
 
 func NewLogger(level, format, service, environment string) *slog.Logger {

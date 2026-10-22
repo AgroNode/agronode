@@ -133,6 +133,22 @@ func TestGormTelemetryRepository_PerSensorTables(t *testing.T) {
 		t.Fatalf("expected empty range, got %d (err %v)", len(ranged), err)
 	}
 
+	for minute := 1; minute <= 3; minute++ {
+		reading := models.TelemetryReading{DeviceID: "esp32-lab", SensorID: "humidity", Sensors: map[string]float64{"humidity": float64(minute)}, CreatedAt: now.Add(-time.Duration(minute) * time.Minute)}
+		if err := repository.Save(ctx, reading); err != nil {
+			t.Fatalf("save history: %v", err)
+		}
+	}
+	historyEnd := now.Add(-time.Minute)
+	history, err := repository.ListHistory(ctx, "esp32-lab", HistoryFilter{DateRange: DateRange{EndDate: &historyEnd}, SensorID: "humidity", Limit: 2})
+	if err != nil || len(history) != 2 || history[0].Humidity != 1 || history[1].Humidity != 2 {
+		t.Fatalf("expected the two newest readings in range, got %#v (err %v)", history, err)
+	}
+	limited, err := repository.ListHistory(ctx, "esp32-lab", HistoryFilter{Limit: 4})
+	if err != nil || len(limited) != 4 || limited[3].Humidity != 1 {
+		t.Fatalf("limit must apply across sensors, got %#v (err %v)", limited, err)
+	}
+
 	if _, err := repository.GetLatestByDeviceID(ctx, "unknown"); err != ErrNotFound {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}

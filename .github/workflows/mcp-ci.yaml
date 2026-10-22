@@ -1,0 +1,40 @@
+name: MCP CI
+
+'on':
+  push:
+    paths:
+      - 'agronode/mcp/**'
+      - 'agronode/docker-compose*.yml'
+      - '.github/workflows/mcp-ci.yaml'
+  pull_request:
+    paths:
+      - 'agronode/mcp/**'
+      - 'agronode/docker-compose*.yml'
+      - '.github/workflows/mcp-ci.yaml'
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agronode
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Run tests
+        run: dotnet test mcp/AgroNode.Mcp.sln
+
+      - name: Build image
+        run: docker build ./mcp
+
+      - name: Validate production compose file
+        run: |
+          sed 's/=$/=ci-placeholder/' .env.production.example > /tmp/ci.env
+          docker compose --env-file /tmp/ci.env -f docker-compose.yml -f docker-compose.prod.yml config --quiet

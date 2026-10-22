@@ -15,6 +15,8 @@ RUN apk add --no-cache ca-certificates
 WORKDIR /app
 COPY --from=builder /out/api /app/api
 
+USER 65534:65534
+
 EXPOSE 8080
 
 CMD ["/app/api"]

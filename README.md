@@ -47,6 +47,8 @@ Base URL: `http://localhost:8080`
 
 Full API details: `agronode/backend/docs/API.md`
 
+Production deployment: `agronode/docs/PRODUCTION.md`
+
 ## MQTT Contract
 
 Topic:
@@ -68,15 +70,16 @@ Payload shape:
 ```json
 {
       "deviceId": "esp32-lab",
+      "sensorId": "temperature",
       "timestamp": 1715539200,
       "version": 1,
       "sensors": {
-            "temperature": 24.5,
-            "humidity": 60,
-            "co2": 450
+            "temperature": 24.5
       }
 }
 ```
+
+`sensorId` is required; messages without it are rejected. Publish one message per sensor.
 
 See full contract in `agronode/MQTT_CONTRACT.md`.
 

@@ -6,7 +6,7 @@ This guide describes how to bootstrap and run an AgroNode MCP server in .NET, wi
 
 ## 1) Prerequisites
 
-- .NET SDK 8.0+
+- .NET SDK 10.0+
 - Docker + Docker Compose
 - Running AgroNode stack (`backend`, `postgres`, `mosquitto`)
 - Basic access token/session strategy already used by AgroNode clients
