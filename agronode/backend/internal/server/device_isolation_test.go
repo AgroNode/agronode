@@ -21,6 +21,11 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	foreignHardwareID = "AABBCCDDEE01"
+	otherHardwareID   = "AABBCCDDEE02"
+)
+
 type recordingPublisher struct {
 	commands []domaintrigger.ActivationCommand
 }
@@ -55,7 +60,7 @@ func newIsolationFixture(t *testing.T) *isolationFixture {
 
 	for _, statement := range []string{
 		`CREATE TABLE devices (
-			id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL UNIQUE, organization_id INTEGER,
+			id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL UNIQUE, hardware_id TEXT UNIQUE, organization_id INTEGER,
 			asset_unit_id INTEGER, device_type TEXT NOT NULL DEFAULT 'publisher', status TEXT, firmware_version TEXT,
 			metadata TEXT, tags TEXT, desired_state TEXT, reported_state TEXT, discovered_sensors TEXT,
 			api_key_hash TEXT, provisioning_token_hash TEXT, last_seen DATETIME, created_at DATETIME, updated_at DATETIME)`,
@@ -75,6 +80,10 @@ func newIsolationFixture(t *testing.T) *isolationFixture {
 	one, two := uint(1), uint(2)
 	for id, organization := range map[string]*uint{"own": &one, "own-pump": &one, "foreign": &two, "unowned": nil} {
 		device := models.Device{DeviceID: id, OrganizationID: organization, DeviceType: "publisher", FirmwareVersion: "1.0.0", Tags: []string{"original"}}
+		if id == "foreign" {
+			hardwareID := foreignHardwareID
+			device.HardwareID = &hardwareID
+		}
 		if err := db.Create(&device).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -199,19 +208,20 @@ func TestSetTriggerTenantIsolation(t *testing.T) {
 
 func TestRegisterDeviceTenantIsolation(t *testing.T) {
 	for _, tc := range []struct {
-		name, role, scope, device string
-		status                    int
-		owner                     uint
+		name, role, scope, device, hardwareID string
+		status                                int
+		owner                                 uint
 	}{
-		{"foreign organization", models.UserRoleOrganization, "", "foreign", http.StatusNotFound, 2},
-		{"owner", models.UserRoleOrganization, "", "own", http.StatusOK, 1},
-		{"unowned device is claimed", models.UserRoleOrganization, "", "unowned", http.StatusOK, 1},
-		{"admin", models.UserRoleAdmin, "", "foreign", http.StatusOK, 2},
-		{"admin scoped to another organization", models.UserRoleAdmin, "1", "foreign", http.StatusNotFound, 2},
+		{"foreign organization", models.UserRoleOrganization, "", "foreign", foreignHardwareID, http.StatusNotFound, 2},
+		{"foreign organization with different hardware id", models.UserRoleOrganization, "", "foreign", otherHardwareID, http.StatusNotFound, 2},
+		{"owner", models.UserRoleOrganization, "", "own", otherHardwareID, http.StatusOK, 1},
+		{"unowned device is claimed", models.UserRoleOrganization, "", "unowned", otherHardwareID, http.StatusOK, 1},
+		{"admin", models.UserRoleAdmin, "", "foreign", foreignHardwareID, http.StatusOK, 2},
+		{"admin scoped to another organization", models.UserRoleAdmin, "1", "foreign", foreignHardwareID, http.StatusNotFound, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newIsolationFixture(t)
-			body := fmt.Sprintf(`{"deviceId":%q,"firmwareVersion":"6.6.6","tags":["changed"]}`, tc.device)
+			body := fmt.Sprintf(`{"deviceId":%q,"hardwareId":%q,"firmwareVersion":"6.6.6","tags":["changed"]}`, tc.device, tc.hardwareID)
 			status := fixture.request(t, tc.role, tc.scope, http.MethodPost, "/api/devices/register", body)
 			if status != tc.status {
 				t.Fatalf("status %d, want %d", status, tc.status)

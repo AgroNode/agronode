@@ -50,7 +50,7 @@ type activationCommandPayload struct {
 }
 
 type DeviceRegistrar interface {
-	RegisterDevice(ctx context.Context, deviceID string, deviceType string, firmwareVersion string, metadata models.DeviceMetadata, apiKey string, provisioningToken string, tags []string) (*models.Device, error)
+	RegisterDevice(ctx context.Context, deviceID string, hardwareID string, deviceType string, firmwareVersion string, metadata models.DeviceMetadata, apiKey string, provisioningToken string, tags []string) (*models.Device, error)
 }
 
 type Client struct {
@@ -179,9 +179,9 @@ func (client *Client) SetDefaultOrganizationID(organizationID uint) {
 func (client *Client) registerDevice(ctx context.Context, deviceID, firmwareVersion string, metadata models.DeviceMetadata, tags []string) error {
 	scopedContext := tenancy.WithOrganizationID(ctx, client.defaultOrganizationID)
 
-	_, err := client.registrar.RegisterDevice(scopedContext, deviceID, "publisher", firmwareVersion, metadata, "", "", tags)
+	_, err := client.registrar.RegisterDevice(scopedContext, deviceID, "", "publisher", firmwareVersion, metadata, "", "", tags)
 	if client.defaultOrganizationID != 0 && errors.Is(err, repositories.ErrDeviceNotFound) {
-		_, err = client.registrar.RegisterDevice(ctx, deviceID, "publisher", firmwareVersion, metadata, "", "", tags)
+		_, err = client.registrar.RegisterDevice(ctx, deviceID, "", "publisher", firmwareVersion, metadata, "", "", tags)
 	}
 
 	return err
