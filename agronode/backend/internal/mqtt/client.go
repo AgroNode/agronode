@@ -2,6 +2,7 @@ package mqtt
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,9 @@ import (
 	paho "github.com/eclipse/paho.mqtt.golang"
 	"golang.org/x/sync/singleflight"
 )
+
+// publishTimeout bounds the wait for a broker acknowledgement; it is shorter than the frontend's request timeout.
+const publishTimeout = 5 * time.Second
 
 type DeviceMeta struct {
 	Firmware string `json:"fw"`
@@ -56,6 +60,9 @@ type DeviceRegistrar interface {
 type Client struct {
 	brokerURL               string
 	topic                   string
+	username                string
+	password                string
+	tlsConfig               *tls.Config
 	activationTopicTemplate string
 	logger                  *slog.Logger
 	consumer                TelemetryConsumer
@@ -85,7 +92,8 @@ func (client *Client) PublishActivationCommand(_ context.Context, command domain
 		return fmt.Errorf("device id is required")
 	}
 
-	if client.client == nil || !client.client.IsConnected() {
+	// IsConnected is also true while reconnecting, when a publish would wait for the broker.
+	if client.client == nil || !client.client.IsConnectionOpen() {
 		return fmt.Errorf("mqtt client is not connected")
 	}
 
@@ -96,7 +104,9 @@ func (client *Client) PublishActivationCommand(_ context.Context, command domain
 	}
 
 	token := client.client.Publish(topic, 1, false, payloadBytes)
-	token.Wait()
+	if !token.WaitTimeout(publishTimeout) {
+		return fmt.Errorf("publish activation command: no broker acknowledgement within %s", publishTimeout)
+	}
 	if token.Error() != nil {
 		return fmt.Errorf("publish activation command: %w", token.Error())
 	}
@@ -121,10 +131,28 @@ func toActivationCommandPayload(command domaintrigger.ActivationCommand) activat
 	}
 }
 
+// SetCredentials sets the broker service-account login used when the broker requires authentication.
+func (client *Client) SetCredentials(username string, password string) {
+	client.username = username
+	client.password = password
+}
+
+// SetTLSConfig sets the TLS settings for ssl:// broker URLs (e.g. a private CA pool).
+func (client *Client) SetTLSConfig(config *tls.Config) {
+	client.tlsConfig = config
+}
+
 func (client *Client) Run(runContext context.Context) error {
 	options := paho.NewClientOptions()
 	options.AddBroker(client.brokerURL)
 	options.SetClientID(fmt.Sprintf("agronode-backend-%d", time.Now().UnixNano()))
+	if client.username != "" {
+		options.SetUsername(client.username)
+		options.SetPassword(client.password)
+	}
+	if client.tlsConfig != nil {
+		options.SetTLSConfig(client.tlsConfig)
+	}
 	options.SetAutoReconnect(true)
 	options.SetConnectRetry(true)
 	options.SetConnectRetryInterval(2 * time.Second)

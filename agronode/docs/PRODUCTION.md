@@ -1,15 +1,36 @@
 # Production deployment
 
-Needs Docker Compose 2.24+, ports 80 and 443 open, and DNS records for `<domain>`, `api.<domain>` and `grafana.<domain>`.
+Needs Docker Compose 2.24+, ports 80, 443 and 8883 open, and DNS records for `<domain>`, `api.<domain>`, `grafana.<domain>` and the MQTT host (e.g. `mqtt.<domain>`).
 
 ```bash
 cd agronode
 cp .env.production.example .env    # fill in every value
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
-docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
+export COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml:docker-compose.secure.yml
+docker compose up -d --build
+docker compose ps
 ```
 
+Create the broker certificate first (next section). `docker-compose.secure.yml` must be last.
+
 Compose stops if a required secret is missing. The backend also refuses to start with `APP_ENV=production` and a default or short secret.
+
+## Broker certificate
+
+The broker needs `ca.crt`, `server.crt` and `server.key` in `infra/vernemq/certs/`. With a private CA:
+
+```bash
+cd infra/vernemq/certs
+MQTT_HOST=mqtt.example.com
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=AgroNode MQTT CA" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign" -keyout ca.key -out ca.crt
+openssl req -newkey rsa:2048 -nodes -subj "/CN=$MQTT_HOST" -keyout server.key -out server.csr
+openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 825 \
+  -extfile <(printf "subjectAltName=DNS:$MQTT_HOST") -out server.crt
+sudo chown 10000:10000 server.key && sudo chmod 400 server.key
+```
+
+VerneMQ runs as uid 10000. If it cannot read `server.key`, it restarts in a loop with `listener.ssl.keyfile invalid`.
+Move `ca.key` off the server and keep it safe: it is needed to renew the certificate, and every device trusts it.
 
 ## What is reachable
 
@@ -18,7 +39,7 @@ Compose stops if a required secret is missing. The backend also refuses to start
 | Frontend, API, Grafana | HTTPS through Traefik |
 | MCP (`/mcp`, bearer token) | `127.0.0.1:8090` on the server |
 | Prometheus, Alertmanager | `127.0.0.1:9090`, `127.0.0.1:9093` |
-| MQTT | `MQTT_BIND_ADDRESS:1883` |
+| MQTT | TLS on `8883`, credentials required |
 | PostgreSQL, TimescaleDB, Loki, Ollama | Docker network only |
 
 To use MCP from another machine: `ssh -L 8090:127.0.0.1:8090 <server>`.
@@ -35,6 +56,7 @@ A new `SESSION_SECRET` signs everyone out.
 
 ## Before exposing to the internet
 
-- **MQTT has no authentication or TLS.** Anyone who can reach the port can send telemetry and activation commands. Keep it on a LAN or VPN until the broker, backend and firmware support credentials.
+- **Always include `docker-compose.secure.yml`.** Without it the broker is anonymous and unencrypted, and anyone who can reach `MQTT_BIND_ADDRESS:1883` can send telemetry and activation commands.
+- **Existing devices stop connecting** once the secure broker is on, until they have credentials and TLS firmware. See [DEVICE_PROVISIONING.md](DEVICE_PROVISIONING.md#existing-devices).
 - **There are no automatic backups.** Schedule `pg_dump` for both databases and copy the result off the server.
 - Alertmanager needs a real receiver in `infra/monitoring/alertmanager/alertmanager.yml`.

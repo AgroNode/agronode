@@ -39,7 +39,8 @@ func TestHandleMessage_DefaultOrganization(t *testing.T) {
 				id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL UNIQUE, hardware_id TEXT UNIQUE, organization_id INTEGER,
 				asset_unit_id INTEGER, device_type TEXT NOT NULL DEFAULT 'publisher', status TEXT, firmware_version TEXT,
 				metadata TEXT, tags TEXT, desired_state TEXT, reported_state TEXT, discovered_sensors TEXT,
-				api_key_hash TEXT, provisioning_token_hash TEXT, last_seen DATETIME, created_at DATETIME, updated_at DATETIME)`).Error; err != nil {
+				api_key_hash TEXT, provisioning_token_hash TEXT, mqtt_username TEXT, mqtt_password_hash TEXT,
+			lifecycle_status TEXT, registered_at DATETIME, credentials_rotated_at DATETIME, last_seen DATETIME, created_at DATETIME, updated_at DATETIME)`).Error; err != nil {
 				t.Fatal(err)
 			}
 			if tc.existing != nil {
