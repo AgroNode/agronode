@@ -2,11 +2,14 @@ package mqtt
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"testing"
 
+	domaintelemetry "agronode/backend/internal/domain/telemetry"
+	domaintrigger "agronode/backend/internal/domain/trigger"
 	"agronode/backend/internal/models"
 	"agronode/backend/internal/tenancy"
 )
@@ -44,12 +47,12 @@ func (message testMessage) Ack() {}
 
 type telemetryConsumerStub struct {
 	handled int
-	last    TelemetryEnvelope
+	last    domaintelemetry.Reading
 }
 
-func (stub *telemetryConsumerStub) HandleTelemetry(_ context.Context, envelope TelemetryEnvelope) error {
+func (stub *telemetryConsumerStub) IngestTelemetry(_ context.Context, reading domaintelemetry.Reading) error {
 	stub.handled++
-	stub.last = envelope
+	stub.last = reading
 	return nil
 }
 
@@ -204,6 +207,35 @@ func TestParseTelemetryPayload(t *testing.T) {
 			t.Fatalf("expected co2 sensor value 420, got %#v", payload.Sensors)
 		}
 	})
+
+	t.Run("rejects malformed metadata", func(t *testing.T) {
+		if _, err := parseTelemetryPayload([]byte(`{"sensors":{"temperature":24},"meta":{"rssi":"bad"}}`)); err == nil {
+			t.Fatal("expected malformed metadata to be rejected")
+		}
+	})
+}
+
+func TestActivationCommandPayloadPreservesMQTTContract(t *testing.T) {
+	command := domaintrigger.ActivationCommand{
+		DeviceID:  "pump-1",
+		Trigger:   "above_max",
+		Sensor:    "co2",
+		LimitType: "max",
+		Value:     800,
+		Threshold: 700,
+		Activated: true,
+		Timestamp: 1717243200,
+	}
+
+	payload, err := json.Marshal(toActivationCommandPayload(command))
+	if err != nil {
+		t.Fatalf("marshal activation payload: %v", err)
+	}
+
+	want := `{"deviceId":"pump-1","trigger":"above_max","sensor":"co2","limitType":"max","value":800,"threshold":700,"activated":true,"timestamp":1717243200}`
+	if string(payload) != want {
+		t.Fatalf("unexpected activation payload:\n got: %s\nwant: %s", payload, want)
+	}
 }
 
 func TestHandleMessage_ForwardsSensorID(t *testing.T) {

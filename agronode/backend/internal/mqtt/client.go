@@ -10,6 +10,9 @@ import (
 	"sync"
 	"time"
 
+	"agronode/backend/internal/application/ports/inbound"
+	domaintelemetry "agronode/backend/internal/domain/telemetry"
+	domaintrigger "agronode/backend/internal/domain/trigger"
 	"agronode/backend/internal/models"
 	"agronode/backend/internal/tenancy"
 	paho "github.com/eclipse/paho.mqtt.golang"
@@ -23,19 +26,7 @@ type DeviceMeta struct {
 	Uptime   uint64 `json:"uptime"`
 }
 
-type TelemetryEnvelope struct {
-	Topic           string
-	DeviceID        string
-	PayloadDeviceID string
-	SensorID        string
-	Timestamp       int64
-	Sensors         map[string]float64
-	Meta            *DeviceMeta
-}
-
-type TelemetryConsumer interface {
-	HandleTelemetry(context.Context, TelemetryEnvelope) error
-}
+type TelemetryConsumer = inbound.TelemetryIngestor
 
 type telemetryPayload struct {
 	DeviceID  string             `json:"deviceId"`
@@ -45,7 +36,7 @@ type telemetryPayload struct {
 	Meta      *DeviceMeta        `json:"meta"`
 }
 
-type ActivationCommand struct {
+type activationCommandPayload struct {
 	DeviceID  string  `json:"deviceId"`
 	Trigger   string  `json:"trigger"`
 	Sensor    string  `json:"sensor"`
@@ -87,7 +78,7 @@ func NewClient(brokerURL, topic, activationTopicTemplate string, logger *slog.Lo
 	}
 }
 
-func (client *Client) PublishActivationCommand(_ context.Context, command ActivationCommand) error {
+func (client *Client) PublishActivationCommand(_ context.Context, command domaintrigger.ActivationCommand) error {
 	if strings.TrimSpace(command.DeviceID) == "" {
 		return fmt.Errorf("device id is required")
 	}
@@ -97,7 +88,7 @@ func (client *Client) PublishActivationCommand(_ context.Context, command Activa
 	}
 
 	topic := fmt.Sprintf(client.activationTopicTemplate, command.DeviceID)
-	payloadBytes, err := json.Marshal(command)
+	payloadBytes, err := json.Marshal(toActivationCommandPayload(command))
 	if err != nil {
 		return fmt.Errorf("marshal activation command: %w", err)
 	}
@@ -113,6 +104,19 @@ func (client *Client) PublishActivationCommand(_ context.Context, command Activa
 	}
 
 	return nil
+}
+
+func toActivationCommandPayload(command domaintrigger.ActivationCommand) activationCommandPayload {
+	return activationCommandPayload{
+		DeviceID:  command.DeviceID,
+		Trigger:   command.Trigger,
+		Sensor:    command.Sensor,
+		LimitType: command.LimitType,
+		Value:     command.Value,
+		Threshold: command.Threshold,
+		Activated: command.Activated,
+		Timestamp: command.Timestamp,
+	}
 }
 
 func (client *Client) Run(runContext context.Context) error {
@@ -248,14 +252,23 @@ func (client *Client) handleMessage(_ paho.Client, message paho.Message) {
 		client.logger.Warn("mqtt payload device mismatch", "topicDeviceID", deviceID, "payloadDeviceID", payload.DeviceID)
 	}
 
-	envelope := TelemetryEnvelope{
-		Topic:           message.Topic(),
-		DeviceID:        deviceID,
-		PayloadDeviceID: payload.DeviceID,
-		SensorID:        payload.SensorID,
-		Timestamp:       payload.Timestamp,
-		Sensors:         payload.Sensors,
-		Meta:            payload.Meta,
+	createdAt := time.Now().UTC()
+	if payload.Timestamp > 0 {
+		createdAt = time.Unix(payload.Timestamp, 0).UTC()
+	}
+	reading := domaintelemetry.Reading{
+		DeviceID:  deviceID,
+		SensorID:  payload.SensorID,
+		Sensors:   payload.Sensors,
+		CreatedAt: createdAt,
+	}
+	if payload.Meta != nil {
+		reading.Meta = &domaintelemetry.DeviceMetadata{
+			Firmware: payload.Meta.Firmware,
+			IP:       payload.Meta.IP,
+			RSSI:     payload.Meta.RSSI,
+			Uptime:   payload.Meta.Uptime,
+		}
 	}
 
 	if client.registrar != nil {
@@ -271,7 +284,7 @@ func (client *Client) handleMessage(_ paho.Client, message paho.Message) {
 		return
 	}
 
-	if err := client.consumer.HandleTelemetry(context.Background(), envelope); err != nil {
+	if err := client.consumer.IngestTelemetry(context.Background(), reading); err != nil {
 		client.logger.Error("service layer forwarding failed", "topic", message.Topic(), "error", err)
 		return
 	}
@@ -356,9 +369,10 @@ func parseTelemetryPayload(payloadBytes []byte) (telemetryPayload, error) {
 
 	if metaBytes, hasMeta := raw["meta"]; hasMeta {
 		var meta DeviceMeta
-		if err := json.Unmarshal(metaBytes, &meta); err == nil {
-			payload.Meta = &meta
+		if err := json.Unmarshal(metaBytes, &meta); err != nil {
+			return telemetryPayload{}, fmt.Errorf("invalid meta object: %w", err)
 		}
+		payload.Meta = &meta
 	}
 
 	if len(payload.Sensors) == 0 {

@@ -68,6 +68,12 @@ backend/
 ├── cmd/api/                    # Entry point
 │   └── main.go
 ├── internal/
+│   ├── domain/                 # Framework-free device, telemetry, and trigger rules
+│   ├── application/
+│   │   ├── ports/              # Inbound and outbound contracts
+│   │   └── usecases/           # Telemetry ingestion orchestration
+│   ├── adapters/
+│   │   └── outbound/timescale/ # Domain-to-persistence mapping
 │   ├── config/                 # Configuration loading
 │   ├── database/               # Database setup, migrations
 │   │   └── migrations/
@@ -86,6 +92,13 @@ backend/
 └── go.sum
 ```
 
+The architecture migration is incremental. Telemetry ingestion now uses the
+domain and application packages above, with the Timescale adapter translating
+domain readings to the existing persistence model. The existing
+`handlers`, `services`, `repositories`, and `mqtt` packages remain in place for
+compatibility while the device, trigger, authentication, organization, and
+administrative flows are migrated in subsequent slices.
+
 ### Core Components
 
 **1. Transport Layer** (`handlers/`)
@@ -94,14 +107,20 @@ backend/
 - Request validation and error handling
 - Organization scoping via `X-Organization-ID` header
 
-**2. Service Layer** (`services/`)
+**2. Application and service layer** (`internal/application/`, `services/`)
 - Device registration and presence management
 - Telemetry validation and normalization
 - Trigger evaluation logic
 - Real-time broadcasting
 - MQTT command publishing
 
-**3. Data Layer** (`repositories/`)
+Telemetry ingestion is orchestrated by
+`internal/application/usecases/telemetry`; the Timescale adapter implements its
+telemetry repository port, while the existing GORM sensor repository satisfies
+the sensor-catalog port. The remaining service methods are legacy application
+services awaiting migration.
+
+**3. Persistence adapters** (`repositories/`, `adapters/outbound/`)
 - Device CRUD operations
 - Telemetry reads/writes
 - Trigger persistence
