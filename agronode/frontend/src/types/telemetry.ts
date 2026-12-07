@@ -1,4 +1,4 @@
-import type { FuzzyTrigger } from '../api/telemetryApi'
+import type { FuzzyTrigger } from '../entities/trigger/fuzzy'
 
 export interface DeviceMeta {
   fw?: string

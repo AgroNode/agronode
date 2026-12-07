@@ -8,7 +8,7 @@ React + TypeScript application for real-time monitoring of IoT device telemetry,
 
 ### Prerequisites
 
-- Node.js 18+
+- Node.js 22.13+ (the test command requires Node.js type stripping)
 - npm or yarn
 - Running AgroNode backend (http://localhost:8080)
 
@@ -46,30 +46,35 @@ docker compose up -d
 ```
 frontend/
 ├── src/
-│   ├── App.tsx                 # Main app component
+│   ├── app/                    # Main app and providers
 │   ├── App.css
 │   ├── index.css
 │   ├── main.tsx
 │   ├── api/
 │   │   ├── httpClient.ts       # Axios instance with org header
-│   │   ├── telemetryApi.ts     # REST endpoints
-│   │   └── telemetrySocket.ts  # WebSocket client
+│   ├── entities/               # Domain types
+│   ├── features/
+│   │   ├── auth/               # Login and session
+│   │   ├── organizations/      # Organization data and selection
+│   │   ├── devices/             # Device UI and API
+│   │   ├── sensors/             # Sensor UI
+│   │   ├── telemetry/           # Telemetry API, realtime and UI
+│   │   ├── triggers/            # Trigger API and fuzzy editor
+│   │   └── admin-chat/          # Chat UI and realtime
+│   ├── shared/realtime/        # Reconnectable socket and URL builder
 │   ├── assets/
 │   ├── charts/
 │   │   └── TelemetryLineChart.tsx  # Recharts wrapper
 │   ├── components/
-│   │   ├── DataModeSelector.tsx    # Live vs Historical toggle
-│   │   ├── DateFilter.tsx          # Date range picker
-│   │   ├── DeviceMetaPanel.tsx     # Device info display
-│   │   ├── DeviceSelector.tsx      # Device dropdown
-│   │   ├── SensorCard.tsx          # Individual sensor display
-│   │   └── SensorVisibilitySelector.tsx
+│   │   ├── LanguageSwitcher.tsx
+│   │   └── SettingsModal.tsx
 │   ├── pages/
 │   │   └── DashboardPage.tsx       # Tab-based main view
 │   ├── types/
 │   │   └── telemetry.ts            # TypeScript interfaces
 │   └── index.css
 ├── public/                     # Static assets
+├── tests/                      # Node test runner tests
 ├── vite.config.ts
 ├── tsconfig.json
 ├── eslint.config.js
@@ -137,40 +142,40 @@ App
 
 ### HTTP Endpoints
 
-Defined in `src/api/telemetryApi.ts`:
+Defined in the `src/features/devices/api.ts`, `src/features/telemetry/api.ts`
+and `src/features/triggers/api.ts` modules:
 
 ```typescript
 // Devices
-getDevices()           // GET /api/devices
-getDevice(id)          // GET /api/devices/:id
-registerDevice(data)   // POST /api/devices/register
+fetchDevices()                    // GET /api/devices
+fetchSensorsByDeviceId(deviceId)  // GET /api/devices/:deviceId/sensors
 
 // Telemetry
-getTelemetry(deviceId, query) // GET /api/telemetry/:deviceId?from=...&to=...
-getLatest(deviceId)           // GET /api/latest/:deviceId
+fetchTelemetryByDeviceId(deviceId, filter) // GET /api/data/:deviceId
+fetchLatestTelemetryByDeviceId(deviceId)   // GET /api/latest/:deviceId
 
 // Triggers
-getTriggers(deviceId)                    // GET /api/triggers/:deviceId
-setTrigger(deviceId, sensorId, data)     // POST /api/triggers/:deviceId/:sensorId
-deleteTrigger(deviceId, sensorId)        // DELETE /api/triggers/:deviceId/:sensorId
+fetchTriggersByDeviceId(deviceId)                    // GET /api/triggers/:deviceId
+saveSensorTriggerByDeviceId(deviceId, sensorId, data) // PUT /api/triggers/:deviceId/:sensorId
+deleteSensorTriggerByDeviceId(deviceId, sensorId)     // DELETE /api/triggers/:deviceId/:sensorId
 ```
 
 ### WebSocket Connection
 
-Established in `src/api/telemetrySocket.ts`:
+Established by `src/features/telemetry/realtime.ts`, using the shared socket
+implementation:
 
 ```typescript
-// Auto-connects on mount
-const socket = new TelemetrySocket('ws://localhost:8080/ws/telemetry')
-
-// Listen for telemetry
-socket.onTelemetry((message) => {
-  console.log(message)
-  // { deviceId, sensorId, sensors: {...}, timestamp }
+const disconnect = createTelemetrySocket(organizationId, (reading) => {
+  console.log(reading)
 })
-
-// Auto-reconnects with exponential backoff on disconnect
+// Disconnect during cleanup. The socket retries after 3 seconds on close.
+disconnect()
 ```
+
+Run unit tests with `npm test`; run `npm run build` and `npm run lint` before
+committing. See the [migration plan](../docs/architecture/frontend-migration-plan.md)
+for the remaining architectural work.
 
 ### Context & Headers
 
