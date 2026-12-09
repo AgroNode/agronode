@@ -710,13 +710,14 @@ Default backend bootstrap admin credentials (first startup, only when `users` ta
 - email: `admin@agronode.local`
 - password: `admin123`
 
-Separate organization user is **not auto-seeded**. Create one manually in `users` with role `organization`.
-
-Example organization login (after manual create):
-
-- email: `organization@agronode.local`
-- password: `organization123`
-- route after login: `/org`
+To optionally create an organization account, set both
+`ORGANIZATION_LOGIN_EMAIL` and `ORGANIZATION_LOGIN_PASSWORD` in the backend
+environment (or the untracked `.env` used by Docker Compose) before starting
+the backend. The account belongs to `FRONTEND_ORGANIZATION_ID` and uses the
+`/org` route. There is no default organization password. Existing users are
+not modified, and changing the environment password does not reset a created
+account's password. Setting only one variable or reusing an email belonging
+to another account prevents startup with an error.
 
 To override defaults in backend runtime:
 

@@ -63,7 +63,19 @@ func (handler *realtimeHandler) authorizedScope(ctx *gin.Context) (context.Conte
 	return requestContextWithOrganizationScope(ctx)
 }
 
+// realtimeAccessValidator re-checks the subscriber's current account (existence,
+// role and organization) against the identity retained in the context.
+// It must return an error when the account was deleted, moved or demoted.
+type realtimeAccessValidator interface {
+	ValidateSubscriberAccess(context.Context) error
+}
+
 func (handler *realtimeHandler) canDeliver(ctx context.Context, deviceID string) (bool, error) {
+	if validator, ok := handler.devices.(realtimeAccessValidator); ok {
+		if err := validator.ValidateSubscriberAccess(ctx); err != nil {
+			return false, err // Error closes the socket, revoking the subscription.
+		}
+	}
 	if _, scoped := tenancy.OrganizationIDFromContext(ctx); !scoped {
 		return true, nil // Only an authenticated, unscoped admin can reach this branch.
 	}
