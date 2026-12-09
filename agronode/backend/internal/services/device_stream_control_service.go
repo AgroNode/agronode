@@ -7,19 +7,16 @@ import (
 	"strings"
 	"time"
 
-	"agronode/backend/internal/mqtt"
+	"agronode/backend/internal/application/ports/outbound"
+	domaintrigger "agronode/backend/internal/domain/trigger"
 )
-
-type DeviceStreamCommandPublisher interface {
-	PublishActivationCommand(context.Context, mqtt.ActivationCommand) error
-}
 
 type DeviceStreamControlService struct {
 	logger    *slog.Logger
-	publisher DeviceStreamCommandPublisher
+	publisher outbound.ActivationPublisher
 }
 
-func NewDeviceStreamControlService(logger *slog.Logger, publisher DeviceStreamCommandPublisher) *DeviceStreamControlService {
+func NewDeviceStreamControlService(logger *slog.Logger, publisher outbound.ActivationPublisher) *DeviceStreamControlService {
 	return &DeviceStreamControlService{logger: logger, publisher: publisher}
 }
 
@@ -43,7 +40,7 @@ func (service *DeviceStreamControlService) SetTelemetryStreaming(ctx context.Con
 		triggerType = "stream_resume"
 	}
 
-	command := mqtt.ActivationCommand{
+	command := domaintrigger.ActivationCommand{
 		DeviceID:  trimmedDeviceID,
 		Trigger:   triggerType,
 		Sensor:    trimmedSensorID,

@@ -1,40 +1,33 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 
 import {
-  deleteSensorTriggerByDeviceId,
-  fetchAllTelemetry,
-  fetchDevices,
-  fetchTelemetryByDeviceIdAndSensorId,
-  fetchSensorsByDeviceId,
-  fetchSensorTriggerByDeviceId,
-  fetchTelemetryByDeviceId,
   fetchTelemetryAggregate,
   fetchTriggerEvents,
-  fetchTriggersByDeviceId,
   fetchLatestTelemetryByDeviceId,
-  saveSensorTriggerByDeviceId,
-  sendDeviceStreamControl,
-  evaluateSavedTrigger,
+  downsampleData,
+  getReadingSensorValues,
+  mergeLiveReadings,
+  loadDashboardTelemetry,
+  DateFilter,
+  DataModeSelector,
   type DateFilterPeriod,
-  type EvaluationResult,
-  type FuzzyTrigger,
-} from '../api/telemetryApi'
-import { fetchOrganizations } from '../api/organizationApi'
-import { createDeviceStatusSocket, createTelemetrySocket } from '../api/telemetrySocket'
-import { DateFilter } from '../components/DateFilter'
-import { DataModeSelector } from '../components/DataModeSelector'
-import { DeviceMetaPanel } from '../components/DeviceMetaPanel'
-import { DeviceSelector } from '../components/DeviceSelector'
-import { AdminChatPanel } from '../components/AdminChatPanel'
-import { SensorCard } from '../components/SensorCard'
-import { SensorVisibilitySelector } from '../components/SensorVisibilitySelector'
-import FuzzyTriggerEditor from '../components/FuzzyTriggerEditor'
+} from '../features/telemetry'
+import { DeviceMetaPanel, DeviceSelector, useStreamControl } from '../features/devices'
+import {
+  evaluateSavedTrigger,
+  FuzzyTriggerEditor,
+  useTriggerEditor,
+} from '../features/triggers'
+import type { EvaluationResult } from '../entities/trigger/fuzzy'
+import { useOrganizations } from '../features/organizations'
+import { createDeviceStatusSocket, createTelemetrySocket } from '../features/telemetry'
+import { AdminChatPanel } from '../features/admin-chat'
+import { SensorCard, SensorVisibilitySelector } from '../features/sensors'
 import { SettingsModal } from '../components/SettingsModal'
 import { getLocaleTag, translate, useI18n } from '../i18n'
-import { clearSession, loadOrganizationScope, loadSession, saveOrganizationScope } from '../api/session'
-import type { OrganizationSummary } from '../types/organization'
+import { clearSession, loadOrganizationScope, loadSession, saveOrganizationScope } from '../features/auth'
 import type { TelemetryAggregate, TriggerExecutionEvent, TelemetryReading, TriggerListItem, DeviceSensor } from '../types/telemetry'
-import { validateFuzzyConfig } from '../utils/fuzzyValidation'
 
 type TriggerEvent = {
   id: string
@@ -54,68 +47,17 @@ const TelemetryLineChart = lazy(() =>
   })),
 )
 
-function downsampleData(
-  data: TelemetryReading[],
-  period: DateFilterPeriod,
-): TelemetryReading[] {
-  if (data.length <= 100) {
-    return data
-  }
-
-  let targetSize: number
-
-  switch (period) {
-    case 'hour':
-      targetSize = 60
-      break
-    case 'day':
-      targetSize = 96
-      break
-    case 'week':
-      targetSize = 168
-      break
-    case 'month':
-      targetSize = 120
-      break
-    case 'year':
-      targetSize = 365
-      break
-    case 'custom':
-      targetSize = 200
-      break
-    default:
-      targetSize = 100
-  }
-
-  if (data.length <= targetSize) {
-    return data
-  }
-
-  const interval = Math.max(1, Math.floor(data.length / targetSize))
-  const sampled: TelemetryReading[] = []
-
-  for (let i = 0; i < data.length; i += interval) {
-    sampled.push(data[i])
-  }
-
-  if (sampled[sampled.length - 1] !== data[data.length - 1]) {
-    sampled.push(data[data.length - 1])
-  }
-
-  return sampled
-}
-
 type DashboardPageProps = {
   title?: string
 }
 
 export function DashboardPage({ title = 'AgroNode Dashboard' }: DashboardPageProps) {
   const session = useMemo(() => loadSession(), [])
+  const queryClient = useQueryClient()
   const { t } = useI18n()
   const sessionRole = session?.role
   const sessionOrganizationId = session?.organizationId
   const isAdmin = sessionRole === 'admin'
-  const [organizations, setOrganizations] = useState<OrganizationSummary[]>([])
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [selectedOrganizationScope, setSelectedOrganizationScope] = useState<number | null>(() =>
     session?.role === 'organization' && session.organizationId
@@ -145,11 +87,6 @@ export function DashboardPage({ title = 'AgroNode Dashboard' }: DashboardPagePro
   const [aggregate, setAggregate] = useState<TelemetryAggregate | null>(null)
   const [executionEvents, setExecutionEvents] = useState<TriggerExecutionEvent[]>([])
   const [updateQueue, setUpdateQueue] = useState<TelemetryReading[]>([])
-  const [streamingByDevice, setStreamingByDevice] = useState<Record<string, boolean>>({})
-  const [streamingBySensor, setStreamingBySensor] = useState<Record<string, boolean>>({})
-  const [isSendingStreamCommand, setIsSendingStreamCommand] = useState(false)
-  const [sendingSensorId, setSendingSensorId] = useState('')
-  const [streamControlError, setStreamControlError] = useState('')
 
   // Batch websocket messages to avoid excessive UI updates.
   useEffect(() => {
@@ -158,32 +95,8 @@ export function DashboardPage({ title = 'AgroNode Dashboard' }: DashboardPagePro
     }
 
     const timeoutId = setTimeout(() => {
-      setLiveData((previous) => {
-        const newReadings = updateQueue.filter(
-          (reading) =>
-            !previous.some(
-              (item) =>
-                item.deviceId === reading.deviceId &&
-                item.createdAt === reading.createdAt,
-            ),
-        )
-
-        if (newReadings.length === 0) {
-          return previous
-        }
-
-        const oneHourAgo = new Date(
-          Date.now() - 60 * 60 * 1000,
-        ).toISOString()
-
-        return [...newReadings, ...previous]
-          .filter((item) => item.createdAt >= oneHourAgo)
-          .sort(
-            (a, b) =>
-              new Date(b.createdAt).getTime() -
-              new Date(a.createdAt).getTime(),
-          )
-      })
+      const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString()
+      setLiveData((previous) => mergeLiveReadings(previous, updateQueue, oneHourAgo))
 
       setUpdateQueue([])
     }, 500)
@@ -191,20 +104,6 @@ export function DashboardPage({ title = 'AgroNode Dashboard' }: DashboardPagePro
     return () => clearTimeout(timeoutId)
   }, [updateQueue])
 
-  const [selectedTriggerSensor, setSelectedTriggerSensor] = useState('temperature')
-  const [targetTriggerDeviceId, setTargetTriggerDeviceId] = useState('')
-  const [minThresholdInput, setMinThresholdInput] = useState('')
-  const [maxThresholdInput, setMaxThresholdInput] = useState('')
-  const [triggerMessage, setTriggerMessage] = useState('')
-  const [triggerError, setTriggerError] = useState('')
-  const [isSavingTrigger, setIsSavingTrigger] = useState(false)
-  const [deviceTriggers, setDeviceTriggers] = useState<TriggerListItem[]>([])
-  const [isLoadingTriggers, setIsLoadingTriggers] = useState(false)
-  const [deletingSensor, setDeletingSensor] = useState('')
-  const [showFuzzyEditor, setShowFuzzyEditor] = useState(false)
-  const [savedFuzzyConfig, setSavedFuzzyConfig] = useState<FuzzyTrigger | null>(null)
-  const [fuzzyConfigLoadedFor, setFuzzyConfigLoadedFor] = useState('')
-  const [isFuzzyValid, setIsFuzzyValid] = useState(true)
   const [activeTriggerEvent, setActiveTriggerEvent] = useState<TriggerEvent | null>(null)
   const [triggerEvents, setTriggerEvents] = useState<TriggerEvent[]>([])
   const [toastTriggerEvent, setToastTriggerEvent] = useState<TriggerEvent | null>(null)
@@ -222,103 +121,6 @@ export function DashboardPage({ title = 'AgroNode Dashboard' }: DashboardPagePro
     { id: 'triggers', label: t('tab.triggers') },
     ...(isAdmin ? [{ id: 'chat', label: t('tab.chat') } as const] : []),
   ] as const
-
-  useEffect(() => {
-    if (!session) {
-      return
-    }
-
-    if (sessionRole === 'organization' && sessionOrganizationId) {
-      if (loadOrganizationScope() !== sessionOrganizationId) {
-        saveOrganizationScope(sessionOrganizationId)
-      }
-      return
-    }
-
-    let isMounted = true
-
-    async function loadOrganizations() {
-      try {
-        const organizationItems = await fetchOrganizations()
-        if (!isMounted) {
-          return
-        }
-
-        setOrganizations(organizationItems)
-
-        if (
-          selectedOrganizationScope !== null &&
-          !organizationItems.some((organization) => organization.id === selectedOrganizationScope)
-        ) {
-          setSelectedOrganizationScope(null)
-          saveOrganizationScope(null)
-        }
-      } catch {
-        if (isMounted) {
-          setOrganizations([])
-        }
-      }
-    }
-
-    void loadOrganizations()
-
-    return () => {
-      isMounted = false
-    }
-  }, [session, sessionRole, sessionOrganizationId, selectedOrganizationScope])
-
-  const getReadingSensorValues = useCallback((reading: TelemetryReading): Record<string, number> => {
-    const readingSensors = reading.sensors ?? {}
-    if (Object.keys(readingSensors).length > 0) {
-      return readingSensors
-    }
-
-    const fallback: Record<string, number> = {}
-
-    if (!reading.sensorId) {
-      if (typeof reading.temperature === 'number') {
-        fallback.temperature = reading.temperature
-      }
-      if (typeof reading.humidity === 'number') {
-        fallback.humidity = reading.humidity
-      }
-
-      return fallback
-    }
-
-    if (
-      (reading.sensorId === 'temperature' || reading.sensorId === 'dht11-temp') &&
-      typeof reading.temperature === 'number'
-    ) {
-      fallback[reading.sensorId] = reading.temperature
-    }
-
-    if (
-      (reading.sensorId === 'humidity' ||
-        reading.sensorId === 'humidity_dht11' ||
-        reading.sensorId === 'dht11-humidity') &&
-      typeof reading.humidity === 'number'
-    ) {
-      fallback[reading.sensorId] = reading.humidity
-    }
-
-    return fallback
-  }, [])
-
-  const mergeTelemetryReadings = useCallback((readings: TelemetryReading[]) => {
-    const deduplicatedByKey = new Map<string, TelemetryReading>()
-
-    for (const reading of readings) {
-      const key = `${reading.deviceId}:${reading.sensorId ?? 'na'}:${reading.createdAt}`
-      deduplicatedByKey.set(key, reading)
-    }
-
-    return [...deduplicatedByKey.values()].sort(
-      (left, right) =>
-        new Date(right.createdAt).getTime() -
-        new Date(left.createdAt).getTime(),
-    )
-  }, [])
 
   const mergeLiveSensorSnapshot = useCallback((readings: TelemetryReading[]) => {
     if (readings.length === 0) {
@@ -344,7 +146,7 @@ export function DashboardPage({ title = 'AgroNode Dashboard' }: DashboardPagePro
 
       return next
     })
-  }, [getReadingSensorValues])
+  }, [])
 
   useEffect(() => {
     let isMounted = true
@@ -459,100 +261,17 @@ export function DashboardPage({ title = 'AgroNode Dashboard' }: DashboardPagePro
       setError('')
 
       try {
-        const devices = await fetchDevices()
-
-        let sensors: DeviceSensor[] = []
-        let sensorIdList: string[] = []
-
-        if (selectedDeviceId) {
-          try {
-            sensors = await fetchSensorsByDeviceId(selectedDeviceId)
-            sensorIdList = [
-              ...new Set(
-                sensors
-                  .map((sensor) => sensor.sensorId.trim())
-                  .filter((sensorId) => sensorId.length > 0),
-              ),
-            ]
-          } catch {
-            sensors = []
-            sensorIdList = []
-          }
-        }
-
-        const fetchBySensorList = async () => {
-          if (!selectedDeviceId || sensorIdList.length === 0) {
-            return [] as TelemetryReading[]
-          }
-
-          const dataBySensor = await Promise.all(
-            sensorIdList.map((sensorId) =>
-              fetchTelemetryByDeviceIdAndSensorId(selectedDeviceId, sensorId),
-            ),
-          )
-
-          return mergeTelemetryReadings(dataBySensor.flat())
-        }
-
-        let readings: TelemetryReading[]
-
-        if (dataMode === 'live') {
-          if (selectedDeviceId) {
-            if (selectedTelemetrySensor !== 'all') {
-              readings = await fetchTelemetryByDeviceIdAndSensorId(
-                selectedDeviceId,
-                selectedTelemetrySensor,
-              )
-            } else if (sensorIdList.length > 0) {
-              readings = await fetchBySensorList()
-            } else {
-              readings = await fetchTelemetryByDeviceId(selectedDeviceId, {
-                period: 'hour',
-              })
-            }
-          } else {
-            readings = await fetchAllTelemetry()
-          }
-        } else if (selectedDeviceId && dateFilterPeriod) {
-          if (selectedTelemetrySensor !== 'all') {
-            readings = await fetchTelemetryByDeviceIdAndSensorId(
-              selectedDeviceId,
-              selectedTelemetrySensor,
-            )
-          } else {
-            const filtered = await fetchTelemetryByDeviceId(selectedDeviceId, {
-              period: dateFilterPeriod,
-              startDate: customStartDate,
-              endDate: customEndDate,
-            })
-
-            if (sensorIdList.length > 0) {
-              const sensorIdSet = new Set(sensorIdList)
-              readings = filtered.filter((reading) =>
-                reading.sensorId ? sensorIdSet.has(reading.sensorId) : false,
-              )
-            } else {
-              readings = filtered
-            }
-          }
-        } else if (selectedDeviceId) {
-          if (selectedTelemetrySensor !== 'all') {
-            readings = await fetchTelemetryByDeviceIdAndSensorId(
-              selectedDeviceId,
-              selectedTelemetrySensor,
-            )
-          } else if (sensorIdList.length > 0) {
-            readings = await fetchBySensorList()
-          } else {
-            readings = await fetchTelemetryByDeviceId(selectedDeviceId)
-          }
-        } else {
-          readings = await fetchAllTelemetry()
-        }
-
-        if (!isMounted) {
-          return
-        }
+        const result = await loadDashboardTelemetry(queryClient, {
+          scope: activeOrganizationScope,
+          deviceId: selectedDeviceId,
+          sensorId: selectedTelemetrySensor,
+          mode: dataMode,
+          period: dateFilterPeriod,
+          startDate: customStartDate,
+          endDate: customEndDate,
+        }, () => isMounted)
+        if (!result || !isMounted) return
+        const { devices, sensors, readings } = result
 
         if (dataMode === 'live') {
           setLiveData(readings)
@@ -589,7 +308,10 @@ export function DashboardPage({ title = 'AgroNode Dashboard' }: DashboardPagePro
         }
 
         if (selectedDeviceId) {
-          const latest = await fetchLatestTelemetryByDeviceId(selectedDeviceId)
+          const latest = await queryClient.fetchQuery({
+            queryKey: ['telemetry', activeOrganizationScope ?? null, 'latest', selectedDeviceId],
+            queryFn: () => fetchLatestTelemetryByDeviceId(selectedDeviceId),
+          })
 
           if (isMounted) {
             setLatestDeviceReading(latest)
@@ -690,15 +412,14 @@ export function DashboardPage({ title = 'AgroNode Dashboard' }: DashboardPagePro
     }
   }, [
     activeOrganizationScope,
+    queryClient,
     selectedDeviceId,
     selectedTelemetrySensor,
     dataMode,
     dateFilterPeriod,
     customStartDate,
     customEndDate,
-    getReadingSensorValues,
     mergeLiveSensorSnapshot,
-    mergeTelemetryReadings,
   ])
 
   useEffect(() => {
@@ -763,42 +484,39 @@ export function DashboardPage({ title = 'AgroNode Dashboard' }: DashboardPagePro
     }
 
     let cancelled = false
-    fetchTelemetryAggregate(selectedDeviceId, {
-      period: dateFilterPeriod,
-      startDate: customStartDate,
-      endDate: customEndDate,
+    const filter = { period: dateFilterPeriod, startDate: customStartDate, endDate: customEndDate }
+    queryClient.fetchQuery({
+      queryKey: ['telemetry', activeOrganizationScope ?? null, 'aggregate', selectedDeviceId, filter],
+      queryFn: () => fetchTelemetryAggregate(selectedDeviceId, filter),
     })
       .then((result) => {
         if (!cancelled) setAggregate(result)
       })
       .catch(() => {
+        console.warn('Failed to load telemetry aggregate')
         if (!cancelled) setAggregate(null)
       })
 
-    fetchTriggerEvents(selectedDeviceId, {
-      period: dateFilterPeriod,
-      startDate: customStartDate,
-      endDate: customEndDate,
+    queryClient.fetchQuery({
+      queryKey: ['telemetry', activeOrganizationScope ?? null, 'trigger-events', selectedDeviceId, filter],
+      queryFn: () => fetchTriggerEvents(selectedDeviceId, filter),
     })
       .then((result) => {
         if (!cancelled) setExecutionEvents(result)
       })
       .catch(() => {
+        console.warn('Failed to load trigger events')
         if (!cancelled) setExecutionEvents([])
       })
 
     return () => {
       cancelled = true
     }
-  }, [dataMode, selectedDeviceId, dateFilterPeriod, customStartDate, customEndDate])
+  }, [queryClient, activeOrganizationScope, dataMode, selectedDeviceId, dateFilterPeriod, customStartDate, customEndDate])
 
   const selectedDeviceStatus = selectedDeviceId
     ? deviceStatuses[selectedDeviceId] ?? 'unknown'
     : 'unknown'
-
-  const isSelectedDeviceStreaming = selectedDeviceId
-    ? (streamingByDevice[selectedDeviceId] ?? true)
-    : true
 
   const availableSensors = useMemo(() => {
     const sensorSet = new Set<string>()
@@ -822,19 +540,16 @@ export function DashboardPage({ title = 'AgroNode Dashboard' }: DashboardPagePro
     }
 
     return [...sensorSet]
-  }, [deviceTelemetry, deviceSensors, getReadingSensorValues])
+  }, [deviceTelemetry, deviceSensors])
 
-  const activeTriggerSensor = useMemo(() => {
-    if (availableSensors.length === 0) {
-      return 'temperature'
-    }
-
-    if (availableSensors.includes(selectedTriggerSensor)) {
-      return selectedTriggerSensor
-    }
-
-    return availableSensors[0]
-  }, [availableSensors, selectedTriggerSensor])
+  const {
+    activeTriggerSensor, setSelectedTriggerSensor, targetTriggerDeviceId, setTargetTriggerDeviceId,
+    minThresholdInput, setMinThresholdInput, maxThresholdInput, setMaxThresholdInput,
+    triggerMessage, triggerError, isSavingTrigger, deviceTriggers, isLoadingTriggers, deletingSensor,
+    showFuzzyEditor, setShowFuzzyEditor, savedFuzzyConfig, setSavedFuzzyConfig,
+    fuzzyConfigLoadedFor, setFuzzyConfigLoadedFor, isFuzzyValid, setIsFuzzyValid,
+    handleSaveTrigger, handleEditTrigger, handleDeleteTrigger,
+  } = useTriggerEditor(selectedDeviceId, availableSensors, activeOrganizationScope)
 
   const sensorCatalog = useMemo(() => {
     const sensorSet = new Set<string>()
@@ -849,6 +564,44 @@ export function DashboardPage({ title = 'AgroNode Dashboard' }: DashboardPagePro
 
     return [...sensorSet].sort((left, right) => left.localeCompare(right))
   }, [deviceSensors, availableSensors])
+
+  const {
+    isStreaming: isSelectedDeviceStreaming,
+    isSending: isSendingStreamCommand,
+    sendingSensorId,
+    error: streamControlError,
+    isSensorStreaming,
+    toggleDevice: handleToggleDeviceStream,
+    toggleSensor: handleToggleSensorStream,
+    reset: resetStreamControl,
+    clearPending: clearStreamPending,
+  } = useStreamControl(selectedDeviceId, sensorCatalog, activeOrganizationScope)
+
+  const resetScopedState = useCallback(() => {
+    setSelectedDeviceId('')
+    setLiveData([])
+    setTelemetry([])
+    setLatestDeviceReading(null)
+    setDeviceSensors([])
+    setDeviceStatuses({})
+    setDeviceTypes({})
+    setLiveSensorSnapshots({})
+    setUpdateQueue([])
+    setAggregate(null)
+    setExecutionEvents([])
+    resetStreamControl()
+    setSelectedSensors([])
+    setSelectedTelemetrySensor('all')
+    setActiveTriggerEvent(null)
+    setTriggerEvents([])
+    setToastTriggerEvent(null)
+    triggerActivationState.current = {}
+  }, [resetStreamControl])
+  const handleInvalidScope = useCallback(() => {
+    resetScopedState()
+    setSelectedOrganizationScope(null)
+  }, [resetScopedState])
+  const organizations = useOrganizations(session, selectedOrganizationScope, handleInvalidScope)
 
   const latestSensors = useMemo(() => {
     const latestBySensor: Record<string, number> = {}
@@ -877,7 +630,7 @@ export function DashboardPage({ title = 'AgroNode Dashboard' }: DashboardPagePro
     }
 
     return Object.keys(latestBySensor).length > 0 ? latestBySensor : null
-  }, [dataMode, deviceTelemetry, latestDeviceReading, liveSensorSnapshots, selectedDeviceId, getReadingSensorValues])
+  }, [dataMode, deviceTelemetry, latestDeviceReading, liveSensorSnapshots, selectedDeviceId])
 
   const triggerMapBySensor = useMemo(() => {
     const map: Record<string, TriggerListItem> = {}
@@ -989,309 +742,15 @@ export function DashboardPage({ title = 'AgroNode Dashboard' }: DashboardPagePro
     [],
   )
 
-  useEffect(() => {
-    let isMounted = true
-
-    async function loadTrigger() {
-      if (!selectedDeviceId || !activeTriggerSensor) {
-        setMinThresholdInput('')
-        setMaxThresholdInput('')
-        setTargetTriggerDeviceId(selectedDeviceId)
-        setTriggerError('')
-        setTriggerMessage('')
-        return
-      }
-
-      setTriggerError('')
-      setTriggerMessage('')
-
-      try {
-        const trigger = await fetchSensorTriggerByDeviceId(
-          selectedDeviceId,
-          activeTriggerSensor,
-        )
-        if (!isMounted) {
-          return
-        }
-
-        setMinThresholdInput(trigger?.min !== undefined ? String(trigger.min) : '')
-        setMaxThresholdInput(trigger?.max !== undefined ? String(trigger.max) : '')
-        setTargetTriggerDeviceId(trigger?.targetDeviceId ?? selectedDeviceId)
-      } catch {
-        if (!isMounted) {
-          return
-        }
-
-        setTriggerError(translate('trigger.err.loadValues'))
-      }
-    }
-
-    void loadTrigger()
-
-    return () => {
-      isMounted = false
-    }
-  }, [selectedDeviceId, activeTriggerSensor])
-
-  useEffect(() => {
-    let isMounted = true
-
-    async function loadDeviceTriggers() {
-      if (!selectedDeviceId) {
-        setDeviceTriggers([])
-        return
-      }
-
-      setIsLoadingTriggers(true)
-
-      try {
-        const response = await fetchTriggersByDeviceId(selectedDeviceId)
-        if (!isMounted) {
-          return
-        }
-
-        const sortedTriggers = [...response.triggers].sort((left, right) =>
-          left.sensorId.localeCompare(right.sensorId),
-        )
-
-        setDeviceTriggers(sortedTriggers)
-        setTargetTriggerDeviceId((previous) => previous || selectedDeviceId)
-      } catch {
-        if (!isMounted) {
-          return
-        }
-
-        setTriggerError(translate('trigger.err.loadList'))
-      } finally {
-        if (isMounted) {
-          setIsLoadingTriggers(false)
-        }
-      }
-    }
-
-    void loadDeviceTriggers()
-
-    return () => {
-      isMounted = false
-    }
-  }, [selectedDeviceId])
-
-  useEffect(() => {
-    let isMounted = true
-    if (!showFuzzyEditor || !selectedDeviceId || !activeTriggerSensor) {
-      return
-    }
-
-    const configKey = `${selectedDeviceId}:${activeTriggerSensor}`
-    void fetchSensorTriggerByDeviceId(selectedDeviceId, activeTriggerSensor)
-      .then((trigger) => {
-        if (isMounted) {
-          setSavedFuzzyConfig(trigger?.fuzzyConfig ?? null)
-          setFuzzyConfigLoadedFor(configKey)
-        }
-      })
-      .catch(() => {
-        if (isMounted) {
-          setSavedFuzzyConfig(null)
-          setFuzzyConfigLoadedFor(configKey)
-        }
-      })
-
-    return () => {
-      isMounted = false
-    }
-  }, [showFuzzyEditor, selectedDeviceId, activeTriggerSensor])
-
-  const refreshDeviceTriggers = async (deviceId: string) => {
-    const response = await fetchTriggersByDeviceId(deviceId)
-    const sortedTriggers = [...response.triggers].sort((left, right) =>
-      left.sensorId.localeCompare(right.sensorId),
-    )
-    setDeviceTriggers(sortedTriggers)
-  }
-
-  const handleSaveTrigger = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-
-    if (!selectedDeviceId) {
-      setTriggerError(translate('trigger.err.selectDevice'))
-      setTriggerMessage('')
-      return
-    }
-
-    if (!activeTriggerSensor) {
-      setTriggerError(translate('trigger.err.selectSensor'))
-      setTriggerMessage('')
-      return
-    }
-
-    const min = minThresholdInput.trim() === '' ? undefined : Number(minThresholdInput)
-    const max = maxThresholdInput.trim() === '' ? undefined : Number(maxThresholdInput)
-
-    if (min === undefined && max === undefined) {
-      setTriggerError(translate('trigger.err.needThreshold'))
-      setTriggerMessage('')
-      return
-    }
-
-    if (
-      (min !== undefined && Number.isNaN(min)) ||
-      (max !== undefined && Number.isNaN(max))
-    ) {
-      setTriggerError(translate('trigger.err.invalidNumbers'))
-      setTriggerMessage('')
-      return
-    }
-
-    // client-side validate fuzzy config if present
-    if (savedFuzzyConfig) {
-      const res = validateFuzzyConfig(savedFuzzyConfig)
-      if (res.errors.length > 0) {
-        setTriggerError(translate('trigger.err.invalidFuzzyDetail', { detail: res.errors[0] }))
-        setTriggerMessage('')
-        return
-      }
-    }
-
-    setIsSavingTrigger(true)
-    setTriggerError('')
-    setTriggerMessage('')
-
-    try {
-      const savedTrigger = await saveSensorTriggerByDeviceId(
-        selectedDeviceId,
-        activeTriggerSensor,
-        {
-          min,
-          max,
-          targetDeviceId: targetTriggerDeviceId.trim() || selectedDeviceId,
-          fuzzyConfig: savedFuzzyConfig ?? undefined,
-        },
-      )
-
-      setMinThresholdInput(savedTrigger.min !== undefined ? String(savedTrigger.min) : '')
-      setMaxThresholdInput(savedTrigger.max !== undefined ? String(savedTrigger.max) : '')
-      setTargetTriggerDeviceId(savedTrigger.targetDeviceId ?? selectedDeviceId)
-      setTriggerMessage(savedFuzzyConfig ? translate('trigger.msg.savedFuzzy') : translate('trigger.msg.saved'))
-      await refreshDeviceTriggers(selectedDeviceId)
-    } catch {
-      setTriggerError(translate('trigger.err.save'))
-    } finally {
-      setIsSavingTrigger(false)
-    }
-  }
-
-  const handleEditTrigger = (trigger: TriggerListItem) => {
-    setSelectedTriggerSensor(trigger.sensorId)
-    setMinThresholdInput(trigger.min !== undefined ? String(trigger.min) : '')
-    setMaxThresholdInput(trigger.max !== undefined ? String(trigger.max) : '')
-    setTargetTriggerDeviceId(trigger.targetDeviceId ?? selectedDeviceId)
-    setTriggerError('')
-    setTriggerMessage(translate('trigger.msg.loaded'))
-  }
-
-  const handleDeleteTrigger = async (sensorId: string) => {
-    if (!selectedDeviceId) {
-      return
-    }
-
-    setDeletingSensor(sensorId)
-    setTriggerError('')
-    setTriggerMessage('')
-
-    try {
-      await deleteSensorTriggerByDeviceId(selectedDeviceId, sensorId)
-      await refreshDeviceTriggers(selectedDeviceId)
-
-      if (activeTriggerSensor === sensorId) {
-        setMinThresholdInput('')
-        setMaxThresholdInput('')
-      }
-
-      setTriggerMessage(translate('trigger.msg.deleted'))
-    } catch {
-      setTriggerError(translate('trigger.err.delete'))
-    } finally {
-      setDeletingSensor('')
-    }
-  }
-
   const handleSelectDevice = (deviceId: string) => {
     setSelectedDeviceId(deviceId)
-    setStreamControlError('')
+    clearStreamPending()
     setSelectedTelemetrySensor('all')
     setActiveTab('sensors')
     triggerActivationState.current = {}
     setActiveTriggerEvent(null)
     setTriggerEvents([])
     setToastTriggerEvent(null)
-  }
-
-  const handleToggleDeviceStream = async () => {
-    if (!selectedDeviceId) {
-      return
-    }
-
-    const action = isSelectedDeviceStreaming ? 'pause' : 'resume'
-    setIsSendingStreamCommand(true)
-    setStreamControlError('')
-
-    try {
-      const response = await sendDeviceStreamControl(selectedDeviceId, action, 'all')
-      setStreamingByDevice((previous) => ({
-        ...previous,
-        [selectedDeviceId]: response.streaming,
-      }))
-      setStreamingBySensor((previous) => {
-        const next = { ...previous }
-        for (const sensorId of sensorCatalog) {
-          next[`${selectedDeviceId}:${sensorId}`] = response.streaming
-        }
-
-        return next
-      })
-    } catch {
-      setStreamControlError(translate('stream.err.device'))
-    } finally {
-      setIsSendingStreamCommand(false)
-    }
-  }
-
-  const isSensorStreaming = (sensorId: string): boolean => {
-    if (!selectedDeviceId) {
-      return true
-    }
-
-    const key = `${selectedDeviceId}:${sensorId}`
-    if (key in streamingBySensor) {
-      return streamingBySensor[key]
-    }
-
-    return isSelectedDeviceStreaming
-  }
-
-  const handleToggleSensorStream = async (sensorId: string) => {
-    if (!selectedDeviceId) {
-      return
-    }
-
-    const currentlyStreaming = isSensorStreaming(sensorId)
-    const action = currentlyStreaming ? 'pause' : 'resume'
-    setSendingSensorId(sensorId)
-    setStreamControlError('')
-
-    try {
-      const response = await sendDeviceStreamControl(selectedDeviceId, action, sensorId)
-      const key = `${selectedDeviceId}:${response.sensorId}`
-      setStreamingBySensor((previous) => ({
-        ...previous,
-        [key]: response.streaming,
-      }))
-    } catch {
-      setStreamControlError(translate('stream.err.sensor', { sensor: sensorId }))
-    } finally {
-      setSendingSensorId('')
-    }
   }
 
   const handleOpenSensorTelemetry = (sensorId: string) => {
@@ -1305,13 +764,10 @@ export function DashboardPage({ title = 'AgroNode Dashboard' }: DashboardPagePro
   }
 
   const handleOrganizationScopeChange = (organizationId: number | null) => {
+    if (organizationId === selectedOrganizationScope) return
+    resetScopedState()
     setSelectedOrganizationScope(organizationId)
     saveOrganizationScope(organizationId)
-    setSelectedDeviceId('')
-    setLiveData([])
-    setTelemetry([])
-    setLatestDeviceReading(null)
-    setDeviceSensors([])
   }
 
   const formatEventTime = (timestamp: string) => {

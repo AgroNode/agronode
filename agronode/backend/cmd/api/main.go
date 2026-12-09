@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	timescaleadapter "agronode/backend/internal/adapters/outbound/timescale"
+	telemetryusecase "agronode/backend/internal/application/usecases/telemetry"
 	"agronode/backend/internal/auth"
 	"agronode/backend/internal/config"
 	"agronode/backend/internal/database"
@@ -67,6 +69,8 @@ func main() {
 	store := database.NewStore(databaseConnection)
 	telemetryRepository := repositories.NewGormTelemetryRepository(store.DB, timescaleConnection)
 	sensorRepository := repositories.NewGormSensorRepository(store.DB)
+	telemetryWriter := timescaleadapter.NewTelemetryRepository(telemetryRepository)
+	telemetryIngestor := telemetryusecase.NewIngest(telemetryWriter, sensorRepository)
 	triggerRepository := repositories.NewGormTriggerRepository(store.DB)
 	organizationRepository := repositories.NewGormOrganizationRepository(store.DB)
 	userRepository := repositories.NewGormUserRepository(store.DB)
@@ -75,7 +79,7 @@ func main() {
 		os.Exit(1)
 	}
 	authService := services.NewAuthLoginService(userRepository, auth.SessionConfig{Secret: cfg.SessionSecret, TTL: cfg.FrontendSessionTTL})
-	telemetryService := services.NewTelemetryService(telemetryRepository, logger)
+	telemetryService := services.NewTelemetryServiceWithIngest(telemetryRepository, telemetryIngestor, logger)
 	deviceRepository := repositories.NewGormDeviceRepository(store.DB)
 	deviceService := services.NewDeviceService(deviceRepository, logger)
 	organizationService := services.NewOrganizationService(organizationRepository)

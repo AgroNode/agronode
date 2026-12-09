@@ -12,9 +12,12 @@ import (
 	"sync"
 	"time"
 
+	"agronode/backend/internal/application/ports/outbound"
+	"agronode/backend/internal/application/usecases/telemetry"
+	domaintelemetry "agronode/backend/internal/domain/telemetry"
+	domaintrigger "agronode/backend/internal/domain/trigger"
 	"agronode/backend/internal/fuzzy"
 	"agronode/backend/internal/models"
-	"agronode/backend/internal/mqtt"
 	"agronode/backend/internal/repositories"
 )
 
@@ -24,24 +27,21 @@ type TelemetryService struct {
 	sensorRepository       repositories.SensorRepository
 	logger                 *slog.Logger
 	broadcaster            TelemetryBroadcaster
-	triggerPublisher       TriggerCommandPublisher
+	triggerPublisher       outbound.ActivationPublisher
 	presenceUpdater        DevicePresenceUpdater
 	sensorDiscoveryUpdater DeviceSensorDiscoveryUpdater
 	metadataUpdater        DeviceMetadataUpdater
+	ingestor               *telemetry.Ingest
 	httpClient             *http.Client
 	triggers               map[string]map[string]models.SensorTrigger
 	triggerState           map[string]map[string]sensorTriggerState
 	triggerMutex           sync.RWMutex
 }
 
-var ErrValidation = errors.New("telemetry validation failed")
+var ErrValidation = domaintelemetry.ErrInvalidReading
 
 type TelemetryBroadcaster interface {
 	Publish(models.TelemetryReading)
-}
-
-type TriggerCommandPublisher interface {
-	PublishActivationCommand(context.Context, mqtt.ActivationCommand) error
 }
 
 type DeviceMetadataUpdater interface {
@@ -63,6 +63,12 @@ func NewTelemetryService(repository repositories.TelemetryRepository, logger *sl
 	}
 }
 
+func NewTelemetryServiceWithIngest(repository repositories.TelemetryRepository, ingestor *telemetry.Ingest, logger *slog.Logger) *TelemetryService {
+	service := NewTelemetryService(repository, logger)
+	service.ingestor = ingestor
+	return service
+}
+
 func (service *TelemetryService) SetBroadcaster(broadcaster TelemetryBroadcaster) {
 	service.broadcaster = broadcaster
 }
@@ -79,7 +85,7 @@ func (service *TelemetryService) SetMetadataUpdater(updater DeviceMetadataUpdate
 	service.metadataUpdater = updater
 }
 
-func (service *TelemetryService) SetTriggerPublisher(publisher TriggerCommandPublisher) {
+func (service *TelemetryService) SetTriggerPublisher(publisher outbound.ActivationPublisher) {
 	service.triggerPublisher = publisher
 }
 
@@ -112,8 +118,8 @@ func (service *TelemetryService) SetSensorTrigger(ctx context.Context, deviceID,
 		return fmt.Errorf("%w: at least one threshold or fuzzyConfig is required", ErrValidation)
 	}
 
-	if trigger.Min != nil && trigger.Max != nil && *trigger.Min >= *trigger.Max {
-		return fmt.Errorf("%w: min threshold must be lower than max threshold", ErrValidation)
+	if err := domaintrigger.ValidateThresholds(trigger.Min, trigger.Max); err != nil {
+		return fmt.Errorf("%w: %v", ErrValidation, err)
 	}
 
 	if strings.TrimSpace(trigger.TargetDeviceID) == "" {
@@ -287,7 +293,7 @@ func (service *TelemetryService) DeleteSensorTrigger(ctx context.Context, device
 }
 
 func (service *TelemetryService) ProcessTelemetry(context context.Context, reading models.TelemetryReading) error {
-	if service.repository == nil {
+	if service.repository == nil && service.ingestor == nil {
 		return errors.New("telemetry repository is not configured")
 	}
 
@@ -301,14 +307,20 @@ func (service *TelemetryService) ProcessTelemetry(context context.Context, readi
 	}
 	reading.SensorID = resolvedSensorID
 
-	if service.sensorRepository != nil {
-		if err := service.sensorRepository.Upsert(context, strings.TrimSpace(reading.DeviceID), resolvedSensorID); err != nil {
+	if service.ingestor != nil {
+		if err := service.ingestor.Execute(context, toDomainReading(reading)); err != nil {
 			return err
 		}
-	}
+	} else {
+		if service.sensorRepository != nil {
+			if err := service.sensorRepository.Upsert(context, strings.TrimSpace(reading.DeviceID), resolvedSensorID); err != nil {
+				return err
+			}
+		}
 
-	if err := service.repository.Save(context, reading); err != nil {
-		return err
+		if err := service.repository.Save(context, reading); err != nil {
+			return err
+		}
 	}
 
 	if service.broadcaster != nil {
@@ -342,7 +354,7 @@ func resolveTelemetrySensorID(reading models.TelemetryReading) string {
 	return ""
 }
 
-func (service *TelemetryService) HandleTelemetry(context context.Context, telemetry mqtt.TelemetryEnvelope) error {
+func (service *TelemetryService) IngestTelemetry(context context.Context, telemetry domaintelemetry.Reading) error {
 	temperature := 0.0
 	humidity := 0.0
 	if sensorTemperature, hasTemperature := telemetry.Sensors["temperature"]; hasTemperature {
@@ -366,18 +378,13 @@ func (service *TelemetryService) HandleTelemetry(context context.Context, teleme
 		sensors[key] = value
 	}
 
-	createdAt := time.Now().UTC()
-	if telemetry.Timestamp > 0 {
-		createdAt = time.Unix(telemetry.Timestamp, 0).UTC()
-	}
-
 	reading := models.TelemetryReading{
 		DeviceID:    telemetry.DeviceID,
 		SensorID:    telemetry.SensorID,
 		Temperature: temperature,
 		Humidity:    humidity,
 		Sensors:     sensors,
-		CreatedAt:   createdAt,
+		CreatedAt:   telemetry.CreatedAt,
 	}
 
 	if telemetry.Meta != nil {
@@ -425,8 +432,8 @@ func (service *TelemetryService) HandleTelemetry(context context.Context, teleme
 	}
 
 	if service.sensorDiscoveryUpdater != nil {
-		sensorNames := make([]string, 0, len(telemetry.Sensors))
-		for key := range telemetry.Sensors {
+		sensorNames := make([]string, 0, len(reading.Sensors))
+		for key := range reading.Sensors {
 			sensorNames = append(sensorNames, key)
 		}
 
@@ -561,31 +568,26 @@ func (service *TelemetryService) GetLatestTelemetryByDeviceID(context context.Co
 }
 
 func validateTelemetryReading(reading models.TelemetryReading) error {
-	if strings.TrimSpace(reading.DeviceID) == "" {
-		return fmt.Errorf("%w: device id is required", ErrValidation)
-	}
+	return toDomainReading(reading).Validate()
+}
 
-	if reading.CreatedAt.IsZero() {
-		return fmt.Errorf("%w: createdAt is required", ErrValidation)
+func toDomainReading(reading models.TelemetryReading) domaintelemetry.Reading {
+	domainReading := domaintelemetry.Reading{
+		DeviceID:  reading.DeviceID,
+		SensorID:  reading.SensorID,
+		Sensors:   reading.Sensors,
+		CreatedAt: reading.CreatedAt,
 	}
-
-	if len(reading.Sensors) == 0 {
-		return fmt.Errorf("%w: at least one sensor value is required", ErrValidation)
-	}
-
-	if temperature, hasTemperature := reading.Sensors["temperature"]; hasTemperature {
-		if temperature < -100 || temperature > 150 {
-			return fmt.Errorf("%w: temperature is out of range", ErrValidation)
+	if reading.Meta != nil {
+		domainReading.Meta = &domaintelemetry.DeviceMetadata{
+			Firmware: reading.Meta.Firmware,
+			IP:       reading.Meta.IP,
+			RSSI:     reading.Meta.RSSI,
+			Uptime:   reading.Meta.Uptime,
 		}
 	}
 
-	if humidity, hasHumidity := reading.Sensors["humidity"]; hasHumidity {
-		if humidity < 0 || humidity > 100 {
-			return fmt.Errorf("%w: humidity is out of range", ErrValidation)
-		}
-	}
-
-	return nil
+	return domainReading
 }
 
 func (service *TelemetryService) evaluateSensorTriggers(context context.Context, reading models.TelemetryReading) {
@@ -696,7 +698,7 @@ func (service *TelemetryService) evaluateSensorTriggers(context context.Context,
 						}
 
 						// Use trigger name including rule for clarity
-						cmd := mqtt.ActivationCommand{
+						cmd := domaintrigger.ActivationCommand{
 							DeviceID:  targetDeviceID,
 							Trigger:   "fuzzy:" + rr.Name,
 							Sensor:    sensorID,
@@ -812,7 +814,7 @@ func (service *TelemetryService) sendFuzzyHTTPAction(context context.Context, so
 
 func (service *TelemetryService) sendActivation(context context.Context, sourceDeviceID, deviceID, sensorID, triggerType, limitType string, value, threshold float64) {
 
-	command := mqtt.ActivationCommand{
+	command := domaintrigger.ActivationCommand{
 		DeviceID:  deviceID,
 		Trigger:   triggerType,
 		Sensor:    sensorID,
@@ -827,7 +829,7 @@ func (service *TelemetryService) sendActivation(context context.Context, sourceD
 	service.publishActivationCommand(context, command, reason)
 }
 
-func (service *TelemetryService) publishActivationCommand(context context.Context, command mqtt.ActivationCommand, reason string) {
+func (service *TelemetryService) publishActivationCommand(context context.Context, command domaintrigger.ActivationCommand, reason string) {
 	if service.triggerPublisher == nil {
 		if service.logger != nil {
 			service.logger.Warn("activation not sent: trigger publisher not configured", "deviceId", command.DeviceID, "triggerType", command.Trigger)
@@ -851,7 +853,7 @@ func (service *TelemetryService) publishActivationCommand(context context.Contex
 	}
 }
 
-func (service *TelemetryService) persistExecutionAttempt(context context.Context, command mqtt.ActivationCommand, reason, status string, attemptError error) {
+func (service *TelemetryService) persistExecutionAttempt(context context.Context, command domaintrigger.ActivationCommand, reason, status string, attemptError error) {
 	if service.triggerRepository == nil {
 		return
 	}

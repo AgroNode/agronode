@@ -8,6 +8,26 @@ The backend ingests MQTT telemetry on a per-sensor basis, validates and normaliz
 
 ## Architecture Layers
 
+### Hexagonal migration status
+
+The migration is incremental. Device, telemetry, and trigger domain rules are
+framework-free, telemetry ingestion is an application use case, and its
+Timescale adapter maps domain readings to the existing persistence model.
+Application ports are defined in `internal/application/ports`. The existing
+`handlers`, `services`, `repositories`, and `mqtt` packages are retained for
+use cases that have not yet moved.
+
+The migrated telemetry path follows this dependency direction:
+
+```
+MQTT adapter -> inbound telemetry port -> application use case -> domain
+                                        -> outbound ports <- persistence adapters
+```
+
+REST and WebSocket routes and payload contracts remain unchanged during this
+migration. Database setup, configuration, and migration execution remain
+infrastructure concerns.
+
 ### 1. Transport Layer (handlers)
 
 - HTTP handlers for REST endpoints
@@ -92,15 +112,15 @@ WebSocket hub for live broadcasting:
 ### Telemetry Ingestion
 
 ```
-MQTT Broker
-  ↓ (agronode/{deviceId}/telemetry)
-MQTT Client
-  ↓ deserialize JSON
-TelemetryService.HandleTelemetry()
-  ├─ Validate (deviceId, sensors map)
-  ├─ Infer sensorId if not explicit
-  ├─ Save to TelemetryRepository
-  ├─ Upsert Sensor entry
+MQTT broker
+  ↓ (agronode/{deviceId}/telemetry, /status, or /register)
+MQTT inbound adapter parses the existing payload
+  ↓ domain telemetry reading
+TelemetryService.IngestTelemetry()
+  ├─ Resolve sensorId and invoke the application ingestion use case
+  │    ├─ Validate the domain reading
+  │    ├─ Upsert Sensor entry through an application port
+  │    └─ Save through the Timescale outbound adapter
   ├─ UpdatePresence (device.status = online)
   ├─ Broadcast to realtime hub
   ├─ UpdateDiscoveredSensors

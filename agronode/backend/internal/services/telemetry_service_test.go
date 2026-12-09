@@ -9,15 +9,26 @@ import (
 	"testing"
 	"time"
 
+	telemetryusecase "agronode/backend/internal/application/usecases/telemetry"
+	domaintelemetry "agronode/backend/internal/domain/telemetry"
+	domaintrigger "agronode/backend/internal/domain/trigger"
 	"agronode/backend/internal/fuzzy"
 	"agronode/backend/internal/models"
-	"agronode/backend/internal/mqtt"
 	"agronode/backend/internal/repositories"
 )
 
 type telemetryRepositoryStub struct {
 	saved     []models.TelemetryReading
 	saveError error
+}
+
+type domainTelemetryRepositoryStub struct {
+	saved []domaintelemetry.Reading
+}
+
+func (stub *domainTelemetryRepositoryStub) SaveTelemetry(_ context.Context, reading domaintelemetry.Reading) error {
+	stub.saved = append(stub.saved, reading)
+	return nil
 }
 
 type devicePresenceUpdaterStub struct {
@@ -71,7 +82,7 @@ func (stub *sensorRepositoryStub) ListByDeviceID(_ context.Context, _ string) ([
 }
 
 type triggerPublisherStub struct {
-	commands []mqtt.ActivationCommand
+	commands []domaintrigger.ActivationCommand
 	err      error
 }
 
@@ -109,7 +120,7 @@ func (stub *triggerRepositoryStub) ListExecutionsByDeviceID(context.Context, str
 	return stub.executions, nil
 }
 
-func (publisher *triggerPublisherStub) PublishActivationCommand(_ context.Context, command mqtt.ActivationCommand) error {
+func (publisher *triggerPublisherStub) PublishActivationCommand(_ context.Context, command domaintrigger.ActivationCommand) error {
 	if publisher.err != nil {
 		return publisher.err
 	}
@@ -282,6 +293,29 @@ func TestTelemetryService_ProcessTelemetry(t *testing.T) {
 	})
 }
 
+func TestTelemetryService_ProcessTelemetryUsesIngestUseCase(t *testing.T) {
+	legacyRepository := &telemetryRepositoryStub{}
+	domainRepository := &domainTelemetryRepositoryStub{}
+	ingestor := telemetryusecase.NewIngest(domainRepository, nil)
+	service := NewTelemetryServiceWithIngest(legacyRepository, ingestor, nil)
+
+	err := service.ProcessTelemetry(context.Background(), models.TelemetryReading{
+		DeviceID:  "esp32-lab",
+		SensorID:  "temperature",
+		Sensors:   map[string]float64{"temperature": 24.5},
+		CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("ProcessTelemetry returned error: %v", err)
+	}
+	if len(domainRepository.saved) != 1 {
+		t.Fatalf("expected application repository to save one reading, got %d", len(domainRepository.saved))
+	}
+	if len(legacyRepository.saved) != 0 {
+		t.Fatalf("expected legacy repository not to save telemetry, got %d", len(legacyRepository.saved))
+	}
+}
+
 func TestTelemetryService_GetTelemetryByDeviceIDAndSensorID(t *testing.T) {
 	repository := &telemetryRepositoryStub{}
 	service := NewTelemetryService(repository, nil)
@@ -299,17 +333,17 @@ func TestTelemetryService_HandleTelemetry_Presence(t *testing.T) {
 		service := NewTelemetryService(repository, nil)
 		service.SetPresenceUpdater(presenceUpdater)
 
-		envelope := mqtt.TelemetryEnvelope{
+		envelope := domaintelemetry.Reading{
 			DeviceID:  "esp32-lab",
 			SensorID:  "dht11",
-			Timestamp: time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC).Unix(),
+			CreatedAt: time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC),
 			Sensors: map[string]float64{
 				"temperature": 24.5,
 				"humidity":    61,
 			},
 		}
 
-		err := service.HandleTelemetry(context.Background(), envelope)
+		err := service.IngestTelemetry(context.Background(), envelope)
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
 		}
@@ -329,15 +363,16 @@ func TestTelemetryService_HandleTelemetry_Presence(t *testing.T) {
 		service := NewTelemetryService(repository, nil)
 		service.SetPresenceUpdater(presenceUpdater)
 
-		envelope := mqtt.TelemetryEnvelope{
-			DeviceID: "esp32-lab",
-			SensorID: "temperature",
+		envelope := domaintelemetry.Reading{
+			DeviceID:  "esp32-lab",
+			SensorID:  "temperature",
+			CreatedAt: time.Now().UTC(),
 			Sensors: map[string]float64{
 				"temperature": 23,
 			},
 		}
 
-		err := service.HandleTelemetry(context.Background(), envelope)
+		err := service.IngestTelemetry(context.Background(), envelope)
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
 		}
@@ -349,10 +384,11 @@ func TestTelemetryService_HandleTelemetry_Presence(t *testing.T) {
 		service := NewTelemetryService(repository, nil)
 		service.SetMetadataUpdater(metadataUpdater)
 
-		envelope := mqtt.TelemetryEnvelope{
-			DeviceID: "esp32-lab",
-			SensorID: "temperature",
-			Meta: &mqtt.DeviceMeta{
+		envelope := domaintelemetry.Reading{
+			DeviceID:  "esp32-lab",
+			SensorID:  "temperature",
+			CreatedAt: time.Now().UTC(),
+			Meta: &domaintelemetry.DeviceMetadata{
 				Firmware: "1.0.1",
 				IP:       "192.168.1.50",
 				RSSI:     -65,
@@ -363,7 +399,7 @@ func TestTelemetryService_HandleTelemetry_Presence(t *testing.T) {
 			},
 		}
 
-		err := service.HandleTelemetry(context.Background(), envelope)
+		err := service.IngestTelemetry(context.Background(), envelope)
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
 		}
@@ -387,16 +423,17 @@ func TestTelemetryService_HandleTelemetry_Presence(t *testing.T) {
 		service := NewTelemetryService(repository, nil)
 		service.SetMetadataUpdater(metadataUpdater)
 
-		envelope := mqtt.TelemetryEnvelope{
-			DeviceID: "esp32-lab",
-			SensorID: "temperature",
+		envelope := domaintelemetry.Reading{
+			DeviceID:  "esp32-lab",
+			SensorID:  "temperature",
+			CreatedAt: time.Now().UTC(),
 			Sensors: map[string]float64{
 				"temperature":     23,
 				"signal_strength": -71,
 			},
 		}
 
-		err := service.HandleTelemetry(context.Background(), envelope)
+		err := service.IngestTelemetry(context.Background(), envelope)
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
 		}
@@ -579,9 +616,10 @@ func TestTelemetryService_HandleTelemetry_Discovery(t *testing.T) {
 		service.SetPresenceUpdater(presenceUpdater)
 		service.SetSensorDiscoveryUpdater(discoveryUpdater)
 
-		envelope := mqtt.TelemetryEnvelope{
-			DeviceID: "esp32-lab",
-			SensorID: "temperature",
+		envelope := domaintelemetry.Reading{
+			DeviceID:  "esp32-lab",
+			SensorID:  "temperature",
+			CreatedAt: time.Now().UTC(),
 			Sensors: map[string]float64{
 				"temperature":   24.5,
 				"humidity":      61,
@@ -590,7 +628,7 @@ func TestTelemetryService_HandleTelemetry_Discovery(t *testing.T) {
 			},
 		}
 
-		err := service.HandleTelemetry(context.Background(), envelope)
+		err := service.IngestTelemetry(context.Background(), envelope)
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
 		}

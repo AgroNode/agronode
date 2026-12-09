@@ -11,12 +11,13 @@ import (
 	"strings"
 	"time"
 
+	domaindevice "agronode/backend/internal/domain/device"
 	"agronode/backend/internal/models"
 	"agronode/backend/internal/repositories"
 	"agronode/backend/internal/tenancy"
 )
 
-var ErrDeviceValidation = errors.New("device validation failed")
+var ErrDeviceValidation = domaindevice.ErrInvalidDevice
 
 type DeviceService struct {
 	repository       repositories.DeviceRepository
@@ -211,17 +212,7 @@ func (service *DeviceService) RegisterDevice(ctx context.Context, deviceID strin
 }
 
 func normalizeDeviceType(deviceType string) string {
-	trimmed := strings.TrimSpace(strings.ToLower(deviceType))
-	if trimmed == "" {
-		return models.DeviceTypePublisher
-	}
-
-	switch trimmed {
-	case models.DeviceTypePublisher, models.DeviceTypeReceiver, models.DeviceTypeUnknown:
-		return trimmed
-	default:
-		return models.DeviceTypePublisher
-	}
+	return string(domaindevice.NormalizeType(deviceType))
 }
 
 // GetDevice retrieves a device by its device_id
@@ -459,28 +450,16 @@ func (service *DeviceService) UpdateMetadataFromTelemetry(ctx context.Context, d
 
 // validateDeviceID validates device ID format
 func validateDeviceID(deviceID string) error {
-	deviceID = strings.TrimSpace(deviceID)
-	if deviceID == "" {
-		return errors.Join(ErrDeviceValidation, errors.New("deviceId is required"))
-	}
-
-	if len(deviceID) > 255 {
-		return errors.Join(ErrDeviceValidation, errors.New("deviceId too long"))
-	}
-
-	return nil
+	_, err := domaindevice.NewID(deviceID)
+	return err
 }
 
 func validateDeviceMetadata(metadata models.DeviceMetadata) error {
-	if metadata.Battery != nil && (*metadata.Battery < 0 || *metadata.Battery > 100) {
-		return errors.Join(ErrDeviceValidation, errors.New("battery must be between 0 and 100"))
-	}
-
-	if metadata.SignalStrength != nil && (*metadata.SignalStrength < -200 || *metadata.SignalStrength > 0) {
-		return errors.Join(ErrDeviceValidation, errors.New("signalStrength must be between -200 and 0"))
-	}
-
-	return nil
+	return (domaindevice.Metadata{
+		Battery:        metadata.Battery,
+		SignalStrength: metadata.SignalStrength,
+		Hardware:       metadata.Hardware,
+	}).Validate()
 }
 
 func hashDeviceSecret(secret string) string {
