@@ -164,7 +164,18 @@ services awaiting migration.
 ### WebSocket
 
 - `GET /ws/telemetry` - Real-time telemetry stream
-  - Message format: `{ type: "telemetry", payload: {...} }`
+- `GET /ws/devices` - Real-time device status events
+
+Both require a valid session token (the browser supplies it as a `token` query
+parameter). Organization users receive events only for devices belonging to
+the organization in their signed session; a supplied organization parameter
+cannot override it. Admins may supply `organizationId` (or
+`X-Organization-ID`) to select an organization, or omit it to receive all
+events, including unassigned devices. Scoped streams exclude unknown and
+unassigned devices, check current device ownership before each delivery, and
+close on lookup errors or session expiration. This adds a database lookup per
+event per scoped connection. Configure proxies and access logs to redact token
+query parameters, and use TLS in production.
 
 ### Health & Status
 
@@ -341,7 +352,7 @@ Backend Processing
 ├─ Upsert: Device (if new)
 ├─ Save: SensorData record to database
 ├─ Update: Device lastSeen, status, discoveredSensors
-├─ Broadcast: Message to all WebSocket subscribers
+├─ Publish: Message to the realtime hub for authorized delivery
 └─ Evaluate: Sensor triggers
    ├─ For each trigger for this sensorId
    ├─ Compare: value vs minThreshold and maxThreshold
@@ -377,12 +388,11 @@ TelemetryService publishes
     ↓
 RealtimeHub receives message
     ↓
-Iterates all active subscriptions
+Iterates active subscriptions
     ↓
-Sends JSON payload to each client connection
+Checks device ownership for each organization-scoped connection
     ↓
-Message Format:
-    { type: "telemetry"|"status"|"activation", payload: {...} }
+Sends the existing telemetry or device-status JSON payload to authorized clients
 ```
 
 ---
