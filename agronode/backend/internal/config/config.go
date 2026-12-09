@@ -18,6 +18,8 @@ type Config struct {
 	FrontendLoginEmail          string
 	FrontendLoginPassword       string
 	FrontendOrganizationID      uint
+	OrganizationLoginEmail      string
+	OrganizationLoginPassword   string
 	FrontendSessionTTL          time.Duration
 	DBHost                      string
 	DBPort                      string
@@ -55,6 +57,8 @@ func Load() Config {
 		FrontendLoginEmail:          getEnv("FRONTEND_LOGIN_EMAIL", "admin@agronode.local"),
 		FrontendLoginPassword:       getEnv("FRONTEND_LOGIN_PASSWORD", "admin123"),
 		FrontendOrganizationID:      getEnvUint("FRONTEND_ORGANIZATION_ID", 1),
+		OrganizationLoginEmail:      getEnv("ORGANIZATION_LOGIN_EMAIL", ""),
+		OrganizationLoginPassword:   getEnv("ORGANIZATION_LOGIN_PASSWORD", ""),
 		FrontendSessionTTL:          getEnvDurationHours("FRONTEND_SESSION_TTL_HOURS", 24),
 		DBHost:                      getEnv("DB_HOST", "postgres"),
 		DBPort:                      getEnv("DB_PORT", "5432"),

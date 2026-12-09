@@ -111,6 +111,13 @@ Backend variables for overriding login defaults:
 - `FRONTEND_LOGIN_EMAIL`
 - `FRONTEND_LOGIN_PASSWORD`
 
+To create a separate organization user for `FRONTEND_ORGANIZATION_ID`, set
+`ORGANIZATION_LOGIN_EMAIL` and `ORGANIZATION_LOGIN_PASSWORD` in
+`agronode/.env` before starting the backend. Both are required; there is no
+default organization password. The account is also created for an existing
+database, and existing accounts are not modified. Remove both variables after
+creation to prevent the account being recreated if it is later deleted.
+
 ## Environment (Backend)
 
 ```env

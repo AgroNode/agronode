@@ -161,10 +161,46 @@ services awaiting migration.
 - `DELETE /api/triggers/:deviceId/:sensorId` - Delete trigger
 - `GET /api/triggers/:deviceId/:sensorId` - Trigger details
 
+### Organization account bootstrap
+
+Set both `ORGANIZATION_LOGIN_EMAIL` and `ORGANIZATION_LOGIN_PASSWORD` in the
+backend environment to create an organization user for
+`FRONTEND_ORGANIZATION_ID` at startup. No organization password is supplied by
+default; use an untracked environment file or a secret manager. This also works
+with an existing database. Existing users and passwords are never modified.
+Missing one of the two values or using an email assigned to a different role or
+organization causes startup to fail. Remove both variables after the account
+has been created to prevent recreation if the account is later deleted.
+
+### Optional demo hierarchy
+
+After migrations and organization creation, the following command adds one
+`Demo Group`, `Demo Section`, and `Demo Unit` to organization 1. Run it from
+the `agronode` directory; change `organization_id` if needed:
+
+```bash
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v organization_id=1' < backend/scripts/seed-demo-hierarchy.sql
+```
+
+The seed is transactional and repeatable. It does not create or alter users,
+devices, sensors, or telemetry. It aborts rather than modifying conflicting
+hierarchy records. Existing device assignments are not changed.
+
 ### WebSocket
 
 - `GET /ws/telemetry` - Real-time telemetry stream
-  - Message format: `{ type: "telemetry", payload: {...} }`
+- `GET /ws/devices` - Real-time device status events
+
+Both require a valid session token (the browser supplies it as a `token` query
+parameter). Organization users receive events only for devices belonging to
+the organization in their signed session; a supplied organization parameter
+cannot override it. Admins may supply `organizationId` (or
+`X-Organization-ID`) to select an organization, or omit it to receive all
+events, including unassigned devices. Scoped streams exclude unknown and
+unassigned devices, check current device ownership before each delivery, and
+close on lookup errors or session expiration. This adds a database lookup per
+event per scoped connection. Configure proxies and access logs to redact token
+query parameters, and use TLS in production.
 
 ### Health & Status
 
@@ -341,7 +377,7 @@ Backend Processing
 ├─ Upsert: Device (if new)
 ├─ Save: SensorData record to database
 ├─ Update: Device lastSeen, status, discoveredSensors
-├─ Broadcast: Message to all WebSocket subscribers
+├─ Publish: Message to the realtime hub for authorized delivery
 └─ Evaluate: Sensor triggers
    ├─ For each trigger for this sensorId
    ├─ Compare: value vs minThreshold and maxThreshold
@@ -377,12 +413,11 @@ TelemetryService publishes
     ↓
 RealtimeHub receives message
     ↓
-Iterates all active subscriptions
+Iterates active subscriptions
     ↓
-Sends JSON payload to each client connection
+Checks device ownership for each organization-scoped connection
     ↓
-Message Format:
-    { type: "telemetry"|"status"|"activation", payload: {...} }
+Sends the existing telemetry or device-status JSON payload to authorized clients
 ```
 
 ---

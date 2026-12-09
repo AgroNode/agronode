@@ -1,10 +1,11 @@
 # Frontend Data Flow
 
 This describes the target flow. Organization, device, sensor, telemetry and
-trigger reads use TanStack Query, while much of the dashboard's orchestration
-and realtime state remains page-managed. The backend currently broadcasts
-realtime events without organization filtering; client-side filtering is not
-an authorization boundary.
+trigger reads use TanStack Query. The dashboard still coordinates data and
+holds live readings and snapshots, while a telemetry feature hook owns socket
+lifecycle, batching and trigger transitions. The backend checks device
+ownership before delivering realtime events to scoped subscribers;
+client-side filtering is not an authorization boundary.
 
 ## REST flow
 

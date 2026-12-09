@@ -2,8 +2,8 @@
 
 This is the target strategy. TanStack Query currently handles organization,
 device, sensor, telemetry and trigger reads; the dashboard still holds copies
-of some results and realtime buffers. Zustand and Redux Toolkit are not
-installed.
+of some results and live readings. A feature hook batches realtime events and
+manages trigger transitions. Zustand and Redux Toolkit are not installed.
 
 ## State categories
 
