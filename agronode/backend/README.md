@@ -161,6 +161,31 @@ services awaiting migration.
 - `DELETE /api/triggers/:deviceId/:sensorId` - Delete trigger
 - `GET /api/triggers/:deviceId/:sensorId` - Trigger details
 
+### Organization account bootstrap
+
+Set both `ORGANIZATION_LOGIN_EMAIL` and `ORGANIZATION_LOGIN_PASSWORD` in the
+backend environment to create an organization user for
+`FRONTEND_ORGANIZATION_ID` at startup. No organization password is supplied by
+default; use an untracked environment file or a secret manager. This also works
+with an existing database. Existing users and passwords are never modified.
+Missing one of the two values or using an email assigned to a different role or
+organization causes startup to fail. Remove both variables after the account
+has been created to prevent recreation if the account is later deleted.
+
+### Optional demo hierarchy
+
+After migrations and organization creation, the following command adds one
+`Demo Group`, `Demo Section`, and `Demo Unit` to organization 1. Run it from
+the `agronode` directory; change `organization_id` if needed:
+
+```bash
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v organization_id=1' < backend/scripts/seed-demo-hierarchy.sql
+```
+
+The seed is transactional and repeatable. It does not create or alter users,
+devices, sensors, or telemetry. It aborts rather than modifying conflicting
+hierarchy records. Existing device assignments are not changed.
+
 ### WebSocket
 
 - `GET /ws/telemetry` - Real-time telemetry stream

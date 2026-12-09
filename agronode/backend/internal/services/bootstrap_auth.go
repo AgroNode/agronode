@@ -13,42 +13,94 @@ import (
 )
 
 func EnsureBootstrapAuthData(ctx context.Context, db *gorm.DB, cfg config.Config, logger *slog.Logger) error {
-	var userCount int64
-	if err := db.WithContext(ctx).Model(&models.User{}).Count(&userCount).Error; err != nil {
-		return err
+	orgEmail := strings.ToLower(strings.TrimSpace(cfg.OrganizationLoginEmail))
+	orgPassword := cfg.OrganizationLoginPassword
+	if (orgEmail == "") != (strings.TrimSpace(orgPassword) == "") {
+		return fmt.Errorf("ORGANIZATION_LOGIN_EMAIL and ORGANIZATION_LOGIN_PASSWORD must both be set")
 	}
 
-	if userCount > 0 {
+	var createdAdmin, createdOrganization bool
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var userCount int64
+		if err := tx.Model(&models.User{}).Count(&userCount).Error; err != nil {
+			return err
+		}
+		if userCount > 0 && orgEmail == "" {
+			return nil
+		}
+
+		organization := models.Organization{
+			ID:   cfg.FrontendOrganizationID,
+			Name: "AgroNode",
+			Slug: "default",
+		}
+		if err := tx.FirstOrCreate(&organization, models.Organization{ID: cfg.FrontendOrganizationID}).Error; err != nil {
+			return fmt.Errorf("ensure bootstrap organization: %w", err)
+		}
+
+		if userCount == 0 {
+			passwordHash, err := auth.HashPassword(cfg.FrontendLoginPassword)
+			if err != nil {
+				return err
+			}
+
+			admin := models.User{
+				OrganizationID: organization.ID,
+				Email:          strings.ToLower(strings.TrimSpace(cfg.FrontendLoginEmail)),
+				FullName:       "Admin",
+				PasswordHash:   passwordHash,
+				Role:           models.UserRoleAdmin,
+			}
+			if err := tx.Create(&admin).Error; err != nil {
+				return fmt.Errorf("create bootstrap user: %w", err)
+			}
+			createdAdmin = true
+		}
+
+		if orgEmail == "" {
+			return nil
+		}
+
+		var matches []models.User
+		if err := tx.Where("LOWER(email) = ?", orgEmail).Limit(2).Find(&matches).Error; err != nil {
+			return fmt.Errorf("find organization bootstrap user: %w", err)
+		}
+		if len(matches) > 1 {
+			return fmt.Errorf("organization bootstrap email matches multiple accounts")
+		}
+		if len(matches) == 1 {
+			existing := matches[0]
+			if existing.Role != models.UserRoleOrganization || existing.OrganizationID != organization.ID {
+				return fmt.Errorf("organization bootstrap email belongs to a different account")
+			}
+			return nil
+		}
+
+		passwordHash, err := auth.HashPassword(orgPassword)
+		if err != nil {
+			return fmt.Errorf("hash organization bootstrap password: %w", err)
+		}
+		user := models.User{
+			OrganizationID: organization.ID,
+			Email:          orgEmail,
+			FullName:       "Organization",
+			PasswordHash:   passwordHash,
+			Role:           models.UserRoleOrganization,
+		}
+		if err := tx.Create(&user).Error; err != nil {
+			return fmt.Errorf("create organization bootstrap user: %w", err)
+		}
+		createdOrganization = true
 		return nil
-	}
-
-	organization := models.Organization{
-		ID:   cfg.FrontendOrganizationID,
-		Name: "AgroNode",
-		Slug: "default",
-	}
-	if err := db.WithContext(ctx).FirstOrCreate(&organization, models.Organization{ID: cfg.FrontendOrganizationID}).Error; err != nil {
-		return err
-	}
-
-	passwordHash, err := auth.HashPassword(cfg.FrontendLoginPassword)
+	})
 	if err != nil {
 		return err
 	}
-
-	user := models.User{
-		OrganizationID: organization.ID,
-		Email:          strings.ToLower(strings.TrimSpace(cfg.FrontendLoginEmail)),
-		FullName:       "Admin",
-		PasswordHash:   passwordHash,
-		Role:           "admin",
+	if logger != nil && createdAdmin {
+		logger.Info("bootstrap auth user created", "email", strings.ToLower(strings.TrimSpace(cfg.FrontendLoginEmail)), "organizationId", cfg.FrontendOrganizationID)
 	}
-	if err := db.WithContext(ctx).Create(&user).Error; err != nil {
-		return fmt.Errorf("create bootstrap user: %w", err)
-	}
-
-	if logger != nil {
-		logger.Info("bootstrap auth user created", "email", user.Email, "organizationId", user.OrganizationID)
+	if logger != nil && createdOrganization {
+		logger.Info("organization bootstrap user created", "email", orgEmail, "organizationId", cfg.FrontendOrganizationID)
 	}
 
 	return nil
