@@ -1,6 +1,7 @@
 package server
 
 import (
+	stdcontext "context"
 	"net/http"
 	"strings"
 	"time"
@@ -22,6 +23,11 @@ func sessionAuthMiddleware(sessionSecret string) gin.HandlerFunc {
 		requestContext := tenancy.WithUserRole(context.Request.Context(), claims.Role)
 		if claims.Role != models.UserRoleAdmin {
 			requestContext = tenancy.WithOrganizationID(requestContext, claims.OrganizationID)
+		}
+		if context.Request.URL.Path == "/ws/telemetry" || context.Request.URL.Path == "/ws/devices" {
+			var cancel func()
+			requestContext, cancel = stdcontext.WithDeadline(requestContext, time.Unix(claims.ExpiresAt+1, 0))
+			defer cancel()
 		}
 
 		context.Request = context.Request.WithContext(requestContext)

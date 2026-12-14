@@ -28,7 +28,7 @@ func NewRouter(logger *slog.Logger, sessionSecret string, authService handlers.A
 	handlers.RegisterOrganizationRoutes(api, logger, organizationService)
 	handlers.RegisterDeviceStreamRoutes(api, logger, streamControlService)
 	handlers.RegisterTriggerRoutes(api, logger, triggerService)
-	handlers.RegisterRealtimeRoutes(router, logger, realtimeHub)
+	handlers.RegisterRealtimeRoutes(router, logger, realtimeHub, deviceService)
 	handlers.RegisterAdminChatRoutes(router, logger, adminChatLLM)
 
 	return router
@@ -38,7 +38,11 @@ func requestLoggerMiddleware(logger *slog.Logger) gin.HandlerFunc {
 	return func(context *gin.Context) {
 		startedAt := time.Now()
 		path := context.Request.URL.Path
-		query := context.Request.URL.RawQuery
+		queryParams := context.Request.URL.Query()
+		if queryParams.Has("token") {
+			queryParams.Set("token", "[REDACTED]")
+		}
+		query := queryParams.Encode()
 
 		context.Next()
 

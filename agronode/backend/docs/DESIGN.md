@@ -169,7 +169,7 @@ TelemetryService.Broadcast(reading)
   ↓
 RealtimeHub.Publish(TelemetryMessage)
   ├─ Iterate all WebSocket connections
-  └─ Send message to each subscriber
+  └─ Check device ownership before delivery to scoped subscribers
 ```
 
 ---
@@ -286,7 +286,7 @@ Value returns BELOW max:
 
 ## Live Value Caching (Frontend)
 
-Backend broadcasts all readings to WebSocket. Frontend manages caching:
+The backend sends authorized readings over WebSocket. Frontend manages caching:
 
 ```typescript
 const [liveSensorSnapshots, setLiveSensorSnapshots] = 

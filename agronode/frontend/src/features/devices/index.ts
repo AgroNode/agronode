@@ -1,4 +1,5 @@
 export { fetchDevices, fetchSensorsByDeviceId, sendDeviceStreamControl } from './api'
 export { DeviceSelector } from './DeviceSelector'
 export { DeviceMetaPanel } from './DeviceMetaPanel'
+export { OverviewPanel } from './OverviewPanel'
 export { useStreamControl } from './useStreamControl'

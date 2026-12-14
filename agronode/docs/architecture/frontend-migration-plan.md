@@ -10,18 +10,23 @@ including the organization scope. Trigger saves and deletes invalidate their
 device's cached trigger queries. Query caches are cleared on session and scope
 changes.
 
-Trigger editing and stream control are in feature hooks, and dashboard
-telemetry loading is in a feature module. The dashboard still owns live
-buffers, trigger event handling and most views. It has not yet been split into
-feature views, and end-to-end coverage of these flows remains necessary. The
-phases below describe the remaining target, not completed functionality.
-Zustand is not installed.
+Trigger editing, preview, stream control, realtime socket lifecycle, live
+batching and threshold transitions are in feature modules. Telemetry loading
+is also in a feature module, and dashboard tabs (overview, telemetry,
+sensors, triggers) have been extracted into feature views. Changing telemetry
+filters does not reconnect the sockets.
+The dashboard still owns data orchestration and live snapshots while feature
+views render UI; reactive query/mutation ownership is still mixed between
+hooks and page composition. Browser checks with a mock backend cover realtime
+activation and recovery, but real-backend and end-to-end coverage remain
+necessary. The phases below describe the remaining target, not completed
+functionality. Zustand is not installed.
 
-**Backend dependency:** the current realtime handlers broadcast telemetry and
-device events without per-organization filtering. Query cache isolation and
-client-side filtering cannot provide authorization. The backend must enforce
-organization visibility before multi-tenant realtime data can be considered
-isolated.
+**Backend realtime:** telemetry and device events are checked against the
+device's organization before delivery. Organization users are restricted to
+their authenticated scope; administrators may select a scope or view all.
+Query cache isolation and client-side filtering are not authorization
+boundaries. Real-backend multi-tenant end-to-end testing remains necessary.
 
 The migration is incremental. Every step must leave the application buildable
 and runnable. Do not replace pages and state management in one commit.

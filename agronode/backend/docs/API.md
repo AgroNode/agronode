@@ -554,65 +554,41 @@ Possible errors:
 
 ## WebSocket
 
-### GET /ws/telemetry
+`GET /ws/telemetry` streams telemetry readings and `GET /ws/devices` streams
+device status events. Both require a valid session token, supplied by browsers
+as the `token` query parameter. Use TLS and redact tokens from proxy and access
+logs.
 
-Establishes WebSocket connection for real-time telemetry and status events.
+Organization users receive only events from devices belonging to the
+organization in their signed session; a client-supplied scope cannot override
+it. Admins may select `organizationId` as a query parameter or use the
+`X-Organization-ID` header; without a scope they receive all events.
+Scoped streams exclude unknown or unassigned devices. Ownership is checked
+before delivery, and the connection closes on a lookup error or session expiry.
 
-Example:
-
-```
-ws://localhost:8080/ws/telemetry
-```
-
-Messages sent from server:
-
-**Telemetry update:**
+Telemetry message:
 
 ```json
 {
-  "type": "telemetry",
-  "data": {
-    "deviceId": "esp32-lab",
-    "sensorId": "dht11-temp",
-    "sensors": {
-      "dht11-temp": 24.5,
-      "dht11-humidity": 60
-    },
-    "createdAt": "2026-06-01T12:00:00Z"
-  }
+  "deviceId": "esp32-lab",
+  "sensorId": "dht11-temp",
+  "sensors": {
+    "dht11-temp": 24.5,
+    "dht11-humidity": 60
+  },
+  "createdAt": "2026-06-01T12:00:00Z"
 }
 ```
 
-**Device status event:**
+Device status message:
 
 ```json
 {
-  "type": "status",
-  "data": {
-    "deviceId": "esp32-lab",
-    "oldStatus": "unknown",
-    "newStatus": "online",
-    "eventType": "device.online",
-    "timestamp": "2026-06-01T12:00:00Z"
-  }
-}
-```
-
-**Trigger activation event:**
-
-```json
-{
-  "type": "trigger",
-  "data": {
-    "deviceId": "esp32-lab",
-    "trigger": "above_max",
-    "sensor": "dht11-temp",
-    "limitType": "max",
-    "value": 35.5,
-    "threshold": 30.0,
-    "activated": true,
-    "timestamp": "2026-06-01T12:00:00Z"
-  }
+  "deviceId": "esp32-lab",
+  "oldStatus": "unknown",
+  "newStatus": "online",
+  "eventType": "device.online",
+  "timestamp": "2026-06-01T12:00:00Z"
 }
 ```
 
@@ -774,28 +750,6 @@ Possible errors:
 - `400` for invalid `deviceId` or `sensor`
 - `404` when trigger does not exist
 - `500` for server errors
-
-## Realtime Stream
-
-### GET /ws/telemetry (WebSocket)
-
-Streams telemetry readings as JSON messages.
-
-Message shape:
-
-```json
-{
-  "deviceId": "esp32-lab",
-  "temperature": 24.5,
-  "humidity": 60,
-  "sensors": {
-    "temperature": 24.5,
-    "humidity": 60,
-    "co2": 450
-  },
-  "createdAt": "2026-05-14T12:00:00Z"
-}
-```
 
 ## Fuzzy membership function types
 
