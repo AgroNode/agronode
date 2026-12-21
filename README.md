@@ -33,7 +33,7 @@ agronode/
 
 ## API Summary
 
-Base URL: `http://localhost:8080`
+Base URL: `http://api.agronode.localhost`
 
 - `GET /api/health`
 - `GET /api/data`
@@ -89,10 +89,18 @@ docker compose up --build
 
 Services:
 
-- Frontend: `http://localhost:5173`
-- Backend API: `http://localhost:8080`
-- MQTT: `localhost:1883`
-- PostgreSQL: `localhost:5432`
+- Frontend: http://agronode.localhost
+- Backend API: http://api.agronode.localhost
+- Grafana: http://grafana.agronode.localhost
+- Prometheus: http://prometheus.agronode.localhost
+- Alertmanager: http://alertmanager.agronode.localhost
+- MQTT broker: `localhost:1883` (TCP through Traefik)
+- PostgreSQL and TimescaleDB: internal Docker network only
+
+HTTP services are routed through Traefik on port `80`. To use another local
+domain, set `TRAEFIK_DOMAIN` in `agronode/.env`; the service URLs use that
+domain as a suffix. The frontend API base URL can be overridden with
+`VITE_API_BASE_URL` and is applied when the frontend image is built.
 
 ## Frontend Login
 
@@ -127,6 +135,6 @@ DB_PORT=5432
 DB_USER=postgres
 DB_PASSWORD=postgres
 DB_NAME=agronode
-MQTT_BROKER=tcp://mosquitto:1883
+MQTT_BROKER=tcp://vernemq:1883
 MQTT_TOPIC=agronode/#
 ```

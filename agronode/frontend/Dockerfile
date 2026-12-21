@@ -6,6 +6,7 @@ COPY package*.json ./
 RUN npm ci
 
 COPY . .
+ARG VITE_API_BASE_URL=http://api.agronode.localhost
 RUN npm run build
 
 EXPOSE 5173
