@@ -27,6 +27,11 @@ func main() {
 	cfg := config.Load()
 	logger := config.NewLogger(cfg.LogLevel, cfg.LogFormat, cfg.LogService, cfg.LogEnvironment)
 
+	if err := cfg.Validate(); err != nil {
+		logger.Error("insecure production configuration", "error", err)
+		os.Exit(1)
+	}
+
 	startupContext, startupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer startupCancel()
 

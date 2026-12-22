@@ -3,8 +3,10 @@ package handlers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"agronode/backend/internal/models"
@@ -18,6 +20,7 @@ type TelemetryQueryService interface {
 	GetTelemetryByDeviceID(context.Context, string) ([]models.TelemetryReading, error)
 	GetTelemetryByDeviceIDAndSensorID(context.Context, string, string) ([]models.TelemetryReading, error)
 	GetTelemetryByDeviceIDWithDateFilter(context.Context, string, string, *time.Time, *time.Time) ([]models.TelemetryReading, error)
+	GetTelemetryHistory(context.Context, string, string, string, *time.Time, *time.Time, int) ([]models.TelemetryReading, error)
 	GetLatestTelemetryByDeviceID(context.Context, string) (models.TelemetryReading, error)
 }
 
@@ -73,6 +76,39 @@ func (handler *telemetryHandler) getAllData(context *gin.Context) {
 	context.JSON(http.StatusOK, toTelemetryResponses(readings))
 }
 
+type historyFilter struct {
+	period string // hour, day, week, month, year, custom
+	start  *time.Time
+	end    *time.Time
+	limit  int
+}
+
+func parseHistoryFilter(context *gin.Context) (historyFilter, error) {
+	filter := historyFilter{period: context.Query("period")}
+
+	for name, target := range map[string]**time.Time{"startDate": &filter.start, "endDate": &filter.end} {
+		value := context.Query(name)
+		if value == "" {
+			continue
+		}
+		parsed, err := time.Parse(time.RFC3339, value)
+		if err != nil {
+			return historyFilter{}, fmt.Errorf("invalid %s format, use RFC3339", name)
+		}
+		*target = &parsed
+	}
+
+	if value := context.Query("limit"); value != "" {
+		limit, err := strconv.Atoi(value)
+		if err != nil || limit < 1 {
+			return historyFilter{}, errors.New("invalid limit, use a positive integer")
+		}
+		filter.limit = limit
+	}
+
+	return filter, nil
+}
+
 func (handler *telemetryHandler) getDataByDeviceID(context *gin.Context) {
 	deviceID := context.Param("deviceId")
 	requestContext, err := requestContextWithOrganizationScope(context)
@@ -84,53 +120,16 @@ func (handler *telemetryHandler) getDataByDeviceID(context *gin.Context) {
 		return
 	}
 
-	// Query parameters for date filtering
-	period := context.Query("period") // day, week, month, year, custom
-	startDateStr := context.Query("startDate")
-	endDateStr := context.Query("endDate")
-
-	var readings []models.TelemetryReading
-	var serviceErr error
-
-	// If period or date range is specified, use filtered query
-	if period != "" || startDateStr != "" || endDateStr != "" {
-		var startDate, endDate *time.Time
-
-		if startDateStr != "" {
-			parsed, parseErr := time.Parse(time.RFC3339, startDateStr)
-			if parseErr != nil {
-				if handler.logger != nil {
-					handler.logger.Warn("invalid telemetry startDate", "deviceId", deviceID, "startDate", startDateStr, "error", parseErr)
-				}
-				context.JSON(http.StatusBadRequest, gin.H{"error": "invalid startDate format, use RFC3339"})
-				return
-			}
-			startDate = &parsed
+	filter, err := parseHistoryFilter(context)
+	if err != nil {
+		if handler.logger != nil {
+			handler.logger.Warn("invalid telemetry filter", "deviceId", deviceID, "error", err)
 		}
-
-		if endDateStr != "" {
-			parsed, parseErr := time.Parse(time.RFC3339, endDateStr)
-			if parseErr != nil {
-				if handler.logger != nil {
-					handler.logger.Warn("invalid telemetry endDate", "deviceId", deviceID, "endDate", endDateStr, "error", parseErr)
-				}
-				context.JSON(http.StatusBadRequest, gin.H{"error": "invalid endDate format, use RFC3339"})
-				return
-			}
-			endDate = &parsed
-		}
-
-		readings, serviceErr = handler.service.GetTelemetryByDeviceIDWithDateFilter(
-			requestContext,
-			deviceID,
-			period,
-			startDate,
-			endDate,
-		)
-	} else {
-		readings, serviceErr = handler.service.GetTelemetryByDeviceID(requestContext, deviceID)
+		context.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
 
+	readings, serviceErr := handler.service.GetTelemetryHistory(requestContext, deviceID, "", filter.period, filter.start, filter.end, filter.limit)
 	if serviceErr != nil {
 		handler.logger.Error("get telemetry by device failed", "deviceId", deviceID, "error", serviceErr)
 		if errors.Is(serviceErr, services.ErrValidation) {
@@ -143,7 +142,7 @@ func (handler *telemetryHandler) getDataByDeviceID(context *gin.Context) {
 	}
 
 	if handler.logger != nil {
-		handler.logger.Debug("get telemetry by device succeeded", "deviceId", deviceID, "count", len(readings), "period", period)
+		handler.logger.Debug("get telemetry by device succeeded", "deviceId", deviceID, "count", len(readings), "period", filter.period)
 	}
 	context.JSON(http.StatusOK, toTelemetryResponses(readings))
 }
@@ -160,7 +159,16 @@ func (handler *telemetryHandler) getDataByDeviceAndSensorID(context *gin.Context
 		return
 	}
 
-	readings, serviceErr := handler.service.GetTelemetryByDeviceIDAndSensorID(requestContext, deviceID, sensorID)
+	filter, err := parseHistoryFilter(context)
+	if err != nil {
+		if handler.logger != nil {
+			handler.logger.Warn("invalid telemetry filter", "deviceId", deviceID, "sensorId", sensorID, "error", err)
+		}
+		context.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	readings, serviceErr := handler.service.GetTelemetryHistory(requestContext, deviceID, sensorID, filter.period, filter.start, filter.end, filter.limit)
 	if serviceErr != nil {
 		handler.logger.Error("get telemetry by device and sensor failed", "deviceId", deviceID, "sensorId", sensorID, "error", serviceErr)
 		if errors.Is(serviceErr, services.ErrValidation) {

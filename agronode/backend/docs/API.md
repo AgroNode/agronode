@@ -293,9 +293,10 @@ GET /api/data/device-1?limit=100
 
 Query params:
 
-- `limit` (optional, default 100)
-- `startDate` (optional, ISO 8601)
-- `endDate` (optional, ISO 8601)
+- `limit` (optional, positive integer; newest readings only, no limit by default)
+- `startDate` (optional, RFC 3339)
+- `endDate` (optional, RFC 3339)
+- `period` (optional: `hour`, `day`, `week`, `month`, `year` or `custom`; the named periods ignore the dates)
 
 Response: `200 OK`
 
@@ -317,7 +318,7 @@ Sorted by descending `createdAt`.
 
 Possible errors:
 
-- `400` for invalid `deviceId`
+- `400` for invalid `deviceId` or query params
 - `500` for server errors
 
 ---
@@ -380,9 +381,10 @@ GET /api/data/esp32-lab/dht11-temp?limit=500&startDate=2026-06-01T00:00:00Z
 
 Query params:
 
-- `limit` (optional)
-- `startDate` (optional, ISO 8601)
-- `endDate` (optional, ISO 8601)
+- `limit` (optional, positive integer; newest readings only, no limit by default)
+- `startDate` (optional, RFC 3339)
+- `endDate` (optional, RFC 3339)
+- `period` (optional: `hour`, `day`, `week`, `month`, `year` or `custom`; the named periods ignore the dates)
 
 Response: `200 OK`
 

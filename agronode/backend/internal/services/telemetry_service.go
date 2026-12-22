@@ -500,6 +500,23 @@ func (service *TelemetryService) GetTelemetryByDeviceIDWithDateFilter(context co
 	return service.repository.ListByDeviceIDWithDateRange(context, deviceID, dateRange)
 }
 
+// GetTelemetryHistory returns the newest readings of a device, optionally narrowed by sensor, period and limit.
+func (service *TelemetryService) GetTelemetryHistory(context context.Context, deviceID, sensorID, period string, startDate, endDate *time.Time, limit int) ([]models.TelemetryReading, error) {
+	if service.repository == nil {
+		return nil, errors.New("telemetry repository is not configured")
+	}
+
+	if strings.TrimSpace(deviceID) == "" {
+		return nil, fmt.Errorf("%w: device id is required", ErrValidation)
+	}
+
+	return service.repository.ListHistory(context, deviceID, repositories.HistoryFilter{
+		DateRange: calculateDateRange(period, startDate, endDate),
+		SensorID:  sensorID,
+		Limit:     limit,
+	})
+}
+
 func (service *TelemetryService) ListTriggerExecutions(context context.Context, deviceID string, period string, startDate, endDate *time.Time) ([]models.IrrigationExecution, error) {
 	if service.triggerRepository == nil {
 		return nil, errors.New("trigger repository is not configured")
@@ -546,7 +563,7 @@ func calculateDateRange(period string, startDate, endDate *time.Time) repositori
 		end := start.AddDate(1, 0, 0)
 		return repositories.DateRange{StartDate: &start, EndDate: &end}
 
-	case "custom":
+	case "custom", "":
 		return repositories.DateRange{StartDate: startDate, EndDate: endDate}
 
 	default:

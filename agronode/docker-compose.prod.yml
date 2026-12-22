@@ -1,0 +1,165 @@
+# Production overrides. See docs/PRODUCTION.md.
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "5"
+
+services:
+  traefik:
+    <<: *logging
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=agronode_agronode-net
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.websecure.address=:443
+      - --certificatesresolvers.le.acme.email=${ACME_EMAIL:?set ACME_EMAIL}
+      - --certificatesresolvers.le.acme.storage=/acme/acme.json
+      - --certificatesresolvers.le.acme.httpchallenge.entrypoint=web
+      - --ping=true
+    ports: !override
+      - "80:80"
+      - "443:443"
+    volumes:
+      - traefik-acme:/acme
+
+  # The broker accepts anonymous clients, so it must stay on a trusted interface.
+  vernemq:
+    <<: *logging
+    ports: !override
+      - "${MQTT_BIND_ADDRESS:-127.0.0.1}:1883:1883"
+
+  prometheus:
+    <<: *logging
+    ports: !override
+      - "127.0.0.1:9090:9090"
+
+  alertmanager:
+    <<: *logging
+    ports: !override
+      - "127.0.0.1:9093:9093"
+
+  grafana:
+    <<: *logging
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD}
+    ports: !reset []
+    labels:
+      - traefik.http.routers.grafana.entrypoints=websecure
+      - traefik.http.routers.grafana.tls.certresolver=le
+
+  loki:
+    <<: *logging
+    ports: !reset []
+
+  promtail:
+    <<: *logging
+
+  postgres:
+    <<: *logging
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+    ports: !reset []
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  timescaledb:
+    <<: *logging
+    environment:
+      POSTGRES_PASSWORD: ${TSDB_PASSWORD:?set TSDB_PASSWORD}
+    ports: !reset []
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    <<: *logging
+    environment:
+      APP_ENV: production
+      LOG_ENV: production
+      GIN_MODE: release
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET}
+      FRONTEND_LOGIN_PASSWORD: ${FRONTEND_LOGIN_PASSWORD:?set FRONTEND_LOGIN_PASSWORD}
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      TSDB_PASSWORD: ${TSDB_PASSWORD:?set TSDB_PASSWORD}
+    ports: !reset []
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:$$APP_PORT/api/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    labels:
+      - traefik.http.routers.backend.rule=Host(`api.${TRAEFIK_DOMAIN:?set TRAEFIK_DOMAIN}`)
+      - traefik.http.routers.backend.entrypoints=websecure
+      - traefik.http.routers.backend.tls.certresolver=le
+      # Slows down password guessing.
+      - traefik.http.routers.login.rule=Host(`api.${TRAEFIK_DOMAIN}`) && Path(`/api/auth/login`)
+      - traefik.http.routers.login.entrypoints=websecure
+      - traefik.http.routers.login.tls.certresolver=le
+      - traefik.http.routers.login.service=backend
+      - traefik.http.routers.login.middlewares=login-limit
+      - traefik.http.middlewares.login-limit.ratelimit.average=10
+      - traefik.http.middlewares.login-limit.ratelimit.period=1m
+      - traefik.http.middlewares.login-limit.ratelimit.burst=10
+
+  ollama:
+    <<: *logging
+    ports: !reset []
+
+  frontend:
+    <<: *logging
+    image: agronode-frontend:prod
+    build:
+      dockerfile: Dockerfile.prod
+      args:
+        VITE_API_BASE_URL: https://api.${TRAEFIK_DOMAIN}
+    ports: !reset []
+    labels:
+      - traefik.http.routers.frontend.entrypoints=websecure
+      - traefik.http.routers.frontend.tls.certresolver=le
+      - traefik.http.services.frontend.loadbalancer.server.port=8080
+
+  # HTTP on the host's loopback only; reach it remotely through an SSH tunnel or VPN.
+  agronode-mcp:
+    <<: *logging
+    environment:
+      AGRONODE_MCP_TRANSPORT: http
+      AGRONODE_MCP_HTTP_HOST: 0.0.0.0
+      AGRONODE_MCP_HTTP_TOKEN: ${AGRONODE_MCP_HTTP_TOKEN:?set AGRONODE_MCP_HTTP_TOKEN}
+    ports:
+      - "127.0.0.1:8090:8090"
+    stdin_open: false
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8090 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  traefik-acme:
