@@ -8,12 +8,12 @@ services:
       - --providers.docker.exposedbydefault=false
       - --providers.docker.network=agronode_agronode-net
       - --entrypoints.web.address=:80
+      - --entrypoints.mqtt.address=:1883
       - --api.dashboard=true
-      - --api.insecure=true
       - --ping=true
     ports:
       - "80:80"
-      - "127.0.0.1:8081:8080"
+      - "1883:1883"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     healthcheck:
@@ -34,12 +34,15 @@ services:
       DOCKER_VERNEMQ_LISTENER__TCP__DEFAULT: "0.0.0.0:1883"
       DOCKER_VERNEMQ_PLUGINS__VMQ_PASSWD: "off"
       DOCKER_VERNEMQ_PLUGINS__VMQ_ACL: "on"
-    ports:
-      # MQTT
-      - "1883:1883"
     volumes:
       - vernemq-data:/vernemq/data
       - ./infra/vernemq/vmq.acl:/vernemq/etc/vmq.acl:ro
+    labels:
+      - traefik.enable=true
+      - "traefik.tcp.routers.vernemq.rule=HostSNI(`*`)"
+      - traefik.tcp.routers.vernemq.entrypoints=mqtt
+      - traefik.tcp.routers.vernemq.service=vernemq
+      - traefik.tcp.services.vernemq.loadbalancer.server.port=1883
     networks:
       - agronode-net
 
@@ -51,8 +54,6 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
       - --web.enable-lifecycle
-    ports:
-      - "9090:9090"
     volumes:
       - ./infra/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./infra/monitoring/prometheus/alerts:/etc/prometheus/alerts:ro
@@ -60,6 +61,11 @@ services:
     depends_on:
       - vernemq
       - alertmanager
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.prometheus.rule=Host(`prometheus.${TRAEFIK_DOMAIN:-agronode.localhost}`)
+      - traefik.http.routers.prometheus.entrypoints=web
+      - traefik.http.services.prometheus.loadbalancer.server.port=9090
     networks:
       - agronode-net
 
@@ -70,11 +76,14 @@ services:
     command:
       - --config.file=/etc/alertmanager/alertmanager.yml
       - --storage.path=/alertmanager
-    ports:
-      - "9093:9093"
     volumes:
       - ./infra/monitoring/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
       - alertmanager-data:/alertmanager
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.alertmanager.rule=Host(`alertmanager.${TRAEFIK_DOMAIN:-agronode.localhost}`)
+      - traefik.http.routers.alertmanager.entrypoints=web
+      - traefik.http.services.alertmanager.loadbalancer.server.port=9093
     networks:
       - agronode-net
 
@@ -87,8 +96,6 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/agronode-vernemq-observability.json
-    ports:
-      - "3001:3000"
     volumes:
       - grafana-data:/var/lib/grafana
       - ./infra/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
@@ -110,8 +117,6 @@ services:
     restart: unless-stopped
     command:
       - -config.file=/etc/loki/loki-config.yml
-    ports:
-      - "3100:3100"
     volumes:
       - ./infra/monitoring/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
       - loki-data:/loki
@@ -141,8 +146,6 @@ services:
       POSTGRES_USER: ${DB_USER:-postgres}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
       POSTGRES_DB: ${DB_NAME:-agronode}
-    ports:
-      - "5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     networks:
@@ -156,8 +159,6 @@ services:
       POSTGRES_USER: ${TSDB_USER:-postgres}
       POSTGRES_PASSWORD: ${TSDB_PASSWORD:-postgres}
       POSTGRES_DB: ${TSDB_NAME:-agronode_ts}
-    ports:
-      - "5433:5432"
     volumes:
       - timescaledb-data:/var/lib/postgresql/data
     networks:
@@ -208,8 +209,6 @@ services:
       ADMIN_CHAT_LLM_SYSTEM_PROMPT: ${ADMIN_CHAT_LLM_SYSTEM_PROMPT:-You are AgroNode Admin Assistant. Keep answers short, practical, and focused on device telemetry, triggers, MQTT, and operations.}
       ADMIN_CHAT_LLM_TIMEOUT_SECONDS: ${ADMIN_CHAT_LLM_TIMEOUT_SECONDS:-20}
 
-    ports:
-      - "8080:8080"
     depends_on:
       - vernemq
       - postgres
@@ -228,8 +227,6 @@ services:
     restart: unless-stopped
     profiles:
       - llm
-    ports:
-      - "11434:11434"
     volumes:
       - ollama-data:/root/.ollama
     networks:
@@ -240,10 +237,10 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://api.${TRAEFIK_DOMAIN:-agronode.localhost}}
     container_name: agronode-frontend
     restart: unless-stopped
-    ports:
-      - "5173:5173"
     depends_on:
       - backend
     labels:

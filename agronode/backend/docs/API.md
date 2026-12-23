@@ -1,6 +1,6 @@
 # AgroNode API Documentation
 
-Base URL: `http://localhost:8080`
+Base URL: `http://api.agronode.localhost`
 
 Organization scoping:
 
