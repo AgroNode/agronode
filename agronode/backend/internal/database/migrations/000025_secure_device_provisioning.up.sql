@@ -8,10 +8,12 @@ ADD COLUMN IF NOT EXISTS registered_at TIMESTAMPTZ,
 ADD COLUMN IF NOT EXISTS credentials_rotated_at TIMESTAMPTZ;
 
 ALTER TABLE devices
+DROP CONSTRAINT IF EXISTS chk_devices_lifecycle_status,
 ADD CONSTRAINT chk_devices_lifecycle_status
 CHECK (lifecycle_status IN ('pending', 'active', 'disabled', 'revoked'));
 
 ALTER TABLE devices
+DROP CONSTRAINT IF EXISTS chk_devices_active_has_credentials,
 ADD CONSTRAINT chk_devices_active_has_credentials
 CHECK (lifecycle_status <> 'active' OR (mqtt_username IS NOT NULL AND mqtt_password_hash IS NOT NULL));
 

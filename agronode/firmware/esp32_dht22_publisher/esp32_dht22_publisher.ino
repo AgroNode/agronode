@@ -5,6 +5,7 @@
 #include <PubSubClient.h>
 #include <DHT.h>
 #include <time.h>
+#include <esp_timer.h>
 
 // Per-device secrets (WiFi, hosts, CA certificate, one-time provisioning token).
 // Copy secrets.example.h to secrets.h; secrets.h is git-ignored and must never be committed.
@@ -33,7 +34,8 @@ const int REGISTER_MAX_ATTEMPTS = 3;
 
 // Persistent credential state stored in NVS (namespace "agronode").
 //   PROV_NONE        no credentials and no registration in flight: registration may run
-//   PROV_REGISTERING a registration request was started; the one-time token may already be consumed
+//   PROV_REGISTERING a registration request was started and the one-time token may already be consumed,
+//                    or stored credentials are being replaced and may be a mixed pair
 //   PROV_DONE        device id and MQTT password are stored
 enum ProvisionState : uint8_t { PROV_NONE = 0, PROV_REGISTERING = 1, PROV_DONE = 2 };
 
@@ -55,7 +57,7 @@ unsigned long lastRecoveryNoticeMs = 0;
 unsigned long mqttNextAttemptMs = 0;
 unsigned long mqttBackoffMs = MQTT_BACKOFF_MIN_MS;
 unsigned long lastPublishMs = 0;
-unsigned long activationSignalUntilMs = 0;
+esp_timer_handle_t activationOffTimer = nullptr;
 bool telemetryPublishingEnabled = true;
 bool temperaturePublishingEnabled = true;
 bool humidityPublishingEnabled = true;
@@ -103,16 +105,20 @@ bool credentialsLookValid(const String& deviceId, const String& password) {
   return password.length() >= PASSWORD_MIN_LEN && password.length() <= PASSWORD_MAX_LEN;
 }
 
+bool saveProvisioningState(uint8_t state) {
+  return prefs.putUChar("state", state) == sizeof(state);
+}
+
+// True only when the credentials and the DONE marker that commits them are both saved.
+// DONE is withdrawn first: a power loss between the writes must not leave a new id with an old password marked as valid.
 bool storeCredentials(const String& deviceId, const String& password) {
   if (!credentialsLookValid(deviceId, password)) {
     return false;
   }
-  bool ok = prefs.putString("devid", deviceId) == deviceId.length() &&
-            prefs.putString("mqttpw", password) == password.length();
-  if (ok) {
-    prefs.putUChar("state", PROV_DONE);
-  }
-  return ok;
+  return saveProvisioningState(PROV_REGISTERING) &&
+         prefs.putString("devid", deviceId) == deviceId.length() &&
+         prefs.putString("mqttpw", password) == password.length() &&
+         saveProvisioningState(PROV_DONE);
 }
 
 // Returns true when valid credentials were loaded into the runtime buffers.
@@ -199,7 +205,11 @@ void registerWithBackend() {
 
   unsigned long delayMs = 2000;
   for (int attempt = 1; attempt <= REGISTER_MAX_ATTEMPTS; attempt++) {
-    prefs.putUChar("state", PROV_REGISTERING);
+    if (!saveProvisioningState(PROV_REGISTERING)) {
+      // Nothing was sent, so the token is still unused.
+      enterRecovery("cannot save the registration marker to flash; registration not attempted");
+      return;
+    }
 
     WiFiClientSecure httpsClient;
     httpsClient.setCACert(ROOT_CA_PEM);
@@ -279,7 +289,7 @@ void handleSerialCommand(char* line) {
       delay(500);
       ESP.restart();
     }
-    Serial.println("Rejected: credentials malformed");
+    Serial.println("Rejected: credentials malformed or could not be saved");
     return;
   }
   Serial.println("Unknown command");
@@ -301,6 +311,12 @@ void pollSerialCommands() {
   }
 }
 
+// Runs in the timer task, so the output also switches off while loop() is blocked in a WiFi, TLS or MQTT call.
+void onActivationTimeout(void*) {
+  digitalWrite(ACTIVATION_PIN, LOW);
+  Serial.println("ACTIVATION AUTO-OFF");
+}
+
 void setup() {
   Serial.begin(115200);
   delay(1000);
@@ -313,6 +329,14 @@ void setup() {
   dht.begin();
   pinMode(ACTIVATION_PIN, OUTPUT);
   digitalWrite(ACTIVATION_PIN, LOW);
+
+  esp_timer_create_args_t timerArgs = {};
+  timerArgs.callback = onActivationTimeout;
+  timerArgs.name = "activation-off";
+  if (esp_timer_create(&timerArgs, &activationOffTimer) != ESP_OK) {
+    activationOffTimer = nullptr;
+    Serial.println("Activation timer unavailable; activations will be refused");
+  }
 
   prefs.begin("agronode", false);
 
@@ -331,7 +355,7 @@ void setup() {
       enterRecovery("stored credentials are missing or corrupted; not registering again");
     }
   } else if (state == PROV_REGISTERING) {
-    enterRecovery("a previous registration did not complete; not registering again");
+    enterRecovery("a previous registration or credential update did not complete; not registering again");
   } else {
     registerWithBackend();
   }
@@ -346,6 +370,8 @@ void setup() {
 bool ensureMqttConnected() {
   if (mqttClient.connected()) {
     mqttBackoffMs = MQTT_BACKOFF_MIN_MS;
+    // Keep the deadline fresh: one older than ~24.8 days would look like the future to the signed comparison below.
+    mqttNextAttemptMs = millis();
     return true;
   }
 
@@ -479,8 +505,17 @@ void handleActivationPayload(const String& payload) {
 
   bool activated = payloadHasBooleanField(payload, "activated", true);
   if (activated) {
-    activationSignalUntilMs = millis() + ACTIVATION_SIGNAL_DURATION_MS;
+    if (activationOffTimer == nullptr) {
+      Serial.println("Activation refused: no auto-off timer");
+      return;
+    }
+    esp_timer_stop(activationOffTimer);  // Fails harmlessly when no activation is running.
     digitalWrite(ACTIVATION_PIN, HIGH);
+    if (esp_timer_start_once(activationOffTimer, (uint64_t)ACTIVATION_SIGNAL_DURATION_MS * 1000ULL) != ESP_OK) {
+      digitalWrite(ACTIVATION_PIN, LOW);
+      Serial.println("Activation refused: auto-off timer did not start");
+      return;
+    }
 
     Serial.print("ACTIVATION ON, pin=");
     Serial.print(ACTIVATION_PIN);
@@ -490,7 +525,9 @@ void handleActivationPayload(const String& payload) {
   }
 
   if (payloadHasBooleanField(payload, "activated", false)) {
-    activationSignalUntilMs = 0;
+    if (activationOffTimer != nullptr) {
+      esp_timer_stop(activationOffTimer);
+    }
     digitalWrite(ACTIVATION_PIN, LOW);
     Serial.println("ACTIVATION OFF");
     return;
@@ -681,12 +718,6 @@ void loop() {
     return;
   }
   mqttClient.loop();
-
-  if (activationSignalUntilMs > 0 && millis() >= activationSignalUntilMs) {
-    activationSignalUntilMs = 0;
-    digitalWrite(ACTIVATION_PIN, LOW);
-    Serial.println("ACTIVATION AUTO-OFF");
-  }
 
   unsigned long nowMs = millis();
   if (nowMs - lastPublishMs < PUBLISH_INTERVAL_MS) {

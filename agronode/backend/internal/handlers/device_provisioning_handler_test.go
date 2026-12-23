@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -21,9 +22,11 @@ import (
 type fakeProvisioningService struct {
 	registerErr error
 	calls       int
+	issuedTTLs  []time.Duration
 }
 
-func (fake *fakeProvisioningService) IssueToken(context.Context, uint, *uint, time.Duration, string) (*services.IssuedProvisioningToken, error) {
+func (fake *fakeProvisioningService) IssueToken(_ context.Context, _ uint, _ *uint, ttl time.Duration, _ string) (*services.IssuedProvisioningToken, error) {
+	fake.issuedTTLs = append(fake.issuedTTLs, ttl)
 	return &services.IssuedProvisioningToken{Token: "agp_x", ExpiresAt: time.Now()}, nil
 }
 
@@ -103,15 +106,53 @@ func TestRegisterEndpointErrorMapping(t *testing.T) {
 	}
 }
 
+func TestRegisterEndpointLimitsBodySize(t *testing.T) {
+	fake := &fakeProvisioningService{}
+	body := `{"hardwareId":"` + strings.Repeat("A", maxRegisterBodyBytes) + `","provisioningToken":"agp_token"}`
+	recorder := postRegister(newRegisterRouter(fake, ProvisioningOptions{}), body, nil)
+	if recorder.Code != http.StatusRequestEntityTooLarge || fake.calls != 0 {
+		t.Fatalf("expected 413 before reaching the service, got %d", recorder.Code)
+	}
+}
+
+func TestIssueTokenValidatesTTL(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	fake := &fakeProvisioningService{}
+	router := gin.New()
+	RegisterProvisioningAdminRoutes(router.Group("/api"), slog.New(slog.NewTextHandler(io.Discard, nil)), fake)
+
+	// 5124096 hours overflows time.Duration to about 25 minutes.
+	for ttl, want := range map[string]int{"0": 201, "168": 201, "169": 400, "-1": 400, "5124096": 400} {
+		request := httptest.NewRequest(http.MethodPost, "/api/devices/provisioning-tokens", strings.NewReader(`{"organizationId":1,"ttlHours":`+ttl+`}`))
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request)
+		if recorder.Code != want {
+			t.Errorf("ttlHours %s: expected %d, got %d (%s)", ttl, want, recorder.Code, recorder.Body.String())
+		}
+	}
+	if len(fake.issuedTTLs) != 2 {
+		t.Errorf("rejected requests must not reach the service, got %v", fake.issuedTTLs)
+	}
+}
+
 func TestRegisterEndpointRequiresHTTPS(t *testing.T) {
 	fake := &fakeProvisioningService{}
-	router := newRegisterRouter(fake, ProvisioningOptions{RequireHTTPS: true})
+	// httptest requests come from 192.0.2.1.
+	router := newRegisterRouter(fake, ProvisioningOptions{RequireHTTPS: true, TrustedProxies: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}})
 
 	if recorder := postRegister(router, validRegisterBody, nil); recorder.Code != http.StatusForbidden || fake.calls != 0 {
 		t.Fatalf("plain http must be refused before reaching the service, got %d", recorder.Code)
 	}
 	if recorder := postRegister(router, validRegisterBody, map[string]string{"X-Forwarded-Proto": "https"}); recorder.Code != http.StatusCreated {
 		t.Fatalf("https via proxy must be accepted, got %d", recorder.Code)
+	}
+
+	fake.calls = 0
+	for name, trusted := range map[string][]netip.Prefix{"no proxies": nil, "another proxy": {netip.MustParsePrefix("10.0.0.0/8")}} {
+		router := newRegisterRouter(fake, ProvisioningOptions{RequireHTTPS: true, TrustedProxies: trusted})
+		if recorder := postRegister(router, validRegisterBody, map[string]string{"X-Forwarded-Proto": "https"}); recorder.Code != http.StatusForbidden || fake.calls != 0 {
+			t.Fatalf("%s: a forwarded header from an untrusted peer must be ignored, got %d", name, recorder.Code)
+		}
 	}
 }
 

@@ -10,9 +10,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"agronode/backend/internal/application/ports/inbound"
+	"agronode/backend/internal/application/ports/outbound"
 	domaintelemetry "agronode/backend/internal/domain/telemetry"
 	domaintrigger "agronode/backend/internal/domain/trigger"
 	"agronode/backend/internal/models"
@@ -69,6 +71,8 @@ type Client struct {
 	registrar               DeviceRegistrar
 	defaultOrganizationID   uint
 	client                  paho.Client
+	publishTimeout          time.Duration
+	reconnects              atomic.Uint64
 	registrationGroup       singleflight.Group
 	registrationMu          sync.RWMutex
 	registrationCache       map[string]time.Time
@@ -82,6 +86,7 @@ func NewClient(brokerURL, topic, activationTopicTemplate string, logger *slog.Lo
 		activationTopicTemplate: activationTopicTemplate,
 		logger:                  logger,
 		consumer:                consumer,
+		publishTimeout:          publishTimeout,
 		registrationCache:       make(map[string]time.Time),
 		registrationCacheTTL:    5 * time.Minute,
 	}
@@ -103,18 +108,42 @@ func (client *Client) PublishActivationCommand(_ context.Context, command domain
 		return fmt.Errorf("marshal activation command: %w", err)
 	}
 
+	reconnectsBefore := client.reconnects.Load()
 	token := client.client.Publish(topic, 1, false, payloadBytes)
-	if !token.WaitTimeout(publishTimeout) {
-		return fmt.Errorf("publish activation command: no broker acknowledgement within %s", publishTimeout)
+	if !token.WaitTimeout(client.publishTimeout) {
+		return &outbound.UnconfirmedActivationError{
+			Cause: fmt.Errorf("publish activation command: no broker acknowledgement within %s", client.publishTimeout),
+			AwaitConfirmation: func() error {
+				<-token.Done()
+				return client.publishOutcome(token, reconnectsBefore)
+			},
+		}
 	}
-	if token.Error() != nil {
-		return fmt.Errorf("publish activation command: %w", token.Error())
+	if err := client.publishOutcome(token, reconnectsBefore); err != nil {
+		err = fmt.Errorf("publish activation command: %w", err)
+		if errors.Is(err, paho.ErrNotConnected) {
+			return err
+		}
+		return &outbound.UnconfirmedActivationError{Cause: err}
 	}
 
 	if client.logger != nil {
 		client.logger.Info("mqtt activation command published", "topic", topic, "deviceId", command.DeviceID, "trigger", command.Trigger)
 	}
 
+	return nil
+}
+
+// publishOutcome returns nil only when the broker acknowledged the publish behind a completed token.
+// After a reconnect paho sends the message again under a new token and completes the old one without an error,
+// so a token that lived through a reconnect proves nothing.
+func (client *Client) publishOutcome(token paho.Token, reconnectsBefore uint64) error {
+	if err := token.Error(); err != nil {
+		return err
+	}
+	if client.reconnects.Load() != reconnectsBefore {
+		return errors.New("connection lost before the broker acknowledgement")
+	}
 	return nil
 }
 
@@ -168,6 +197,11 @@ func (client *Client) Run(runContext context.Context) error {
 		}
 
 		client.logger.Info("mqtt subscribed", "topic", client.topic)
+	}
+
+	// Called before every reconnect attempt, so always before paho completes the tokens of unacknowledged publishes.
+	options.OnReconnecting = func(paho.Client, *paho.ClientOptions) {
+		client.reconnects.Add(1)
 	}
 
 	options.OnConnectionLost = func(_ paho.Client, err error) {

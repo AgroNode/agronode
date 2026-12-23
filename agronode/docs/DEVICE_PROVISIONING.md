@@ -44,15 +44,18 @@ VerneMQ 1.12.3 `vmq_webhooks` call the backend internal listener (`VERNEMQ_WEBHO
 Ownership/organization are derived from the DB row, never from topic or payload.
 
 ## Configuration
-See `.env.example`: `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_CA_FILE`, `VERNEMQ_WEBHOOK_ADDR`, `DEVICE_REGISTRATION_REQUIRE_HTTPS`, `DEVICE_REGISTRATION_RATE_LIMIT_PER_MIN`.
+See `.env.example`: `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_CA_FILE`, `VERNEMQ_WEBHOOK_ADDR`, `DEVICE_REGISTRATION_REQUIRE_HTTPS`, `DEVICE_REGISTRATION_RATE_LIMIT_PER_MIN`, `TRUSTED_PROXIES`.
+
+`TRUSTED_PROXIES` lists the addresses or CIDRs of the TLS terminator. `X-Forwarded-Proto` and `X-Forwarded-For` are ignored from any other peer. Compose defaults to the private ranges, because Traefik gets a dynamic address on the Docker network. Without Compose the default is empty: set it, or registration behind a proxy returns `403`.
+
 Broker certificates and startup: see [PRODUCTION.md](PRODUCTION.md).
 
 ## Migration
-Migration 000025 is applied automatically at backend start (embedded list in `internal/database/migrate.go`). Manual rollback SQL: `000025_secure_device_provisioning.down.sql`. Legacy devices become `pending` with no credentials.
+Migrations 000025 and 000026 are applied automatically at backend start (embedded list in `internal/database/migrate.go`). Manual rollback SQL: `000025_secure_device_provisioning.down.sql`. Legacy devices become `pending` with no credentials.
 
 ## ESP32
-Copy `firmware/esp32_dht22_publisher/secrets.example.h` to `secrets.h` (git-ignored), fill in WiFi, host, `REGISTER_URL`, CA PEM and `PROVISIONING_TOKEN`; flash. Reconnects use bounded backoff (1s to 60s, 5 min if credentials are refused) and never erase credentials. After registration, remove the token from `secrets.h` and reflash.
-Compile check: `arduino-cli compile --fqbn esp32:esp32:esp32 <sketch dir>` (needs a `secrets.h`).
+Setup, serial commands and troubleshooting: [firmware README](../firmware/esp32_dht22_publisher/README.md).
+Reconnects use bounded backoff (1s to 60s, 5 min if credentials are refused) and never erase credentials.
 
 ## Tests
 `cd backend && go test ./...`

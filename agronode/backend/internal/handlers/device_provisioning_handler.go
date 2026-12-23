@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +17,9 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// maxRegisterBodyBytes bounds the unauthenticated registration request, which carries two short strings.
+const maxRegisterBodyBytes = 4 << 10
+
 type DeviceProvisioningService interface {
 	IssueToken(ctx context.Context, organizationID uint, assetUnitID *uint, ttl time.Duration, createdBy string) (*services.IssuedProvisioningToken, error)
 	Register(ctx context.Context, hardwareID string, token string) (*services.DeviceRegistration, error)
@@ -24,6 +29,8 @@ type DeviceProvisioningService interface {
 
 type ProvisioningOptions struct {
 	RequireHTTPS bool
+	// TrustedProxies are the TLS terminators whose X-Forwarded-Proto is believed; from anyone else it is ignored.
+	TrustedProxies []netip.Prefix
 	// RegisterRateLimit is the maximum registration attempts per client IP per minute (0 disables).
 	RegisterRateLimit int
 }
@@ -81,7 +88,7 @@ func RegisterProvisioningAdminRoutes(api *gin.RouterGroup, logger *slog.Logger, 
 func (handler *provisioningHandler) register(ctx *gin.Context) {
 	ctx.Header("Cache-Control", "no-store")
 
-	if handler.options.RequireHTTPS && !requestIsHTTPS(ctx.Request) {
+	if handler.options.RequireHTTPS && !requestIsHTTPS(ctx.Request, handler.options.TrustedProxies) {
 		ctx.JSON(http.StatusForbidden, gin.H{"error": "https is required"})
 		return
 	}
@@ -91,8 +98,15 @@ func (handler *provisioningHandler) register(ctx *gin.Context) {
 		return
 	}
 
+	ctx.Request.Body = http.MaxBytesReader(ctx.Writer, ctx.Request.Body, maxRegisterBodyBytes)
+
 	var req deviceRegistrationRequest
 	if err := ctx.ShouldBindJSON(&req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			ctx.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "request body is too large"})
+			return
+		}
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": "invalid request payload"})
 		return
 	}
@@ -137,6 +151,11 @@ func (handler *provisioningHandler) issueToken(ctx *gin.Context) {
 	var req issueProvisioningTokenRequest
 	if err := ctx.ShouldBindJSON(&req); err != nil {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": "invalid request payload"})
+		return
+	}
+	// Checked before the conversion below, where a huge value would overflow time.Duration.
+	if req.TTLHours < 0 || req.TTLHours > 168 {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "ttlHours must be between 0 and 168"})
 		return
 	}
 
@@ -220,8 +239,20 @@ func (handler *provisioningHandler) writeAdminError(ctx *gin.Context, err error,
 	}
 }
 
-func requestIsHTTPS(request *http.Request) bool {
-	return request.TLS != nil || strings.EqualFold(request.Header.Get("X-Forwarded-Proto"), "https")
+func requestIsHTTPS(request *http.Request, trustedProxies []netip.Prefix) bool {
+	if request.TLS != nil {
+		return true
+	}
+	if !strings.EqualFold(request.Header.Get("X-Forwarded-Proto"), "https") {
+		return false
+	}
+
+	peer, err := netip.ParseAddrPort(request.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	address := peer.Addr().Unmap()
+	return slices.ContainsFunc(trustedProxies, func(prefix netip.Prefix) bool { return prefix.Contains(address) })
 }
 
 // attemptLimiter is a small fixed-window per-key limiter; limit <= 0 disables it.

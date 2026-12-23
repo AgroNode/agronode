@@ -198,7 +198,7 @@ func (repository *GormTriggerRepository) ListExecutionsByDeviceID(context contex
 	return executions, nil
 }
 
-func (repository *GormTriggerRepository) SaveExecution(context context.Context, execution models.IrrigationExecution) error {
+func (repository *GormTriggerRepository) SaveExecution(context context.Context, execution models.IrrigationExecution) (uint64, error) {
 	entity := execution
 
 	entity.RuleID = strings.TrimSpace(entity.RuleID)
@@ -219,7 +219,7 @@ func (repository *GormTriggerRepository) SaveExecution(context context.Context, 
 		var device models.Device
 		if err := deviceScope.First(&device).Error; err != nil {
 			if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
+				return 0, err
 			}
 		} else {
 			entity.AssetUnitID = device.ZoneID
@@ -230,7 +230,26 @@ func (repository *GormTriggerRepository) SaveExecution(context context.Context, 
 		entity.TriggeredAt = time.Now().UTC()
 	}
 
-	return repository.database.WithContext(context).Create(&entity).Error
+	if err := repository.database.WithContext(context).Create(&entity).Error; err != nil {
+		return 0, err
+	}
+
+	return entity.ID, nil
+}
+
+func (repository *GormTriggerRepository) ConfirmExecution(context context.Context, executionID uint64) error {
+	result := repository.database.WithContext(context).
+		Model(&models.IrrigationExecution{}).
+		Where("id = ? AND status = ?", executionID, models.IrrigationExecutionStatusUnknown).
+		Updates(map[string]any{"status": models.IrrigationExecutionStatusSucceeded, "error_message": nil})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrNotFound
+	}
+
+	return nil
 }
 
 func valueOrEmpty(value *string) string {

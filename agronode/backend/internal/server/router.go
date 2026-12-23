@@ -13,6 +13,14 @@ import (
 
 func NewRouter(logger *slog.Logger, sessionSecret string, authService handlers.AuthService, telemetryService handlers.TelemetryQueryService, streamControlService handlers.DeviceStreamControlService, triggerService handlers.TriggerService, deviceService handlers.DeviceRegistrationService, organizationService handlers.OrganizationService, realtimeHub *realtime.Hub, adminChatLLM services.AdminChatLLMService, provisioningService handlers.DeviceProvisioningService, provisioningOptions handlers.ProvisioningOptions) *gin.Engine {
 	router := gin.New()
+	// ClientIP (rate limiting, logs) must not believe X-Forwarded-For from arbitrary peers either.
+	trustedProxies := make([]string, 0, len(provisioningOptions.TrustedProxies))
+	for _, prefix := range provisioningOptions.TrustedProxies {
+		trustedProxies = append(trustedProxies, prefix.String())
+	}
+	if err := router.SetTrustedProxies(trustedProxies); err != nil {
+		logger.Error("invalid trusted proxies", "error", err)
+	}
 	router.Use(gin.Recovery(), requestLoggerMiddleware(logger))
 	router.Use(corsMiddleware())
 

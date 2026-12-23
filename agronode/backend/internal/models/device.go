@@ -29,7 +29,7 @@ type Device struct {
 	DiscoveredSensors     []string          `gorm:"column:discovered_sensors;type:jsonb;serializer:json" json:"discoveredSensors,omitempty"`
 	APIKeyHash            string            `gorm:"column:api_key_hash" json:"-"`
 	ProvisioningTokenHash string            `gorm:"column:provisioning_token_hash" json:"-"`
-	MQTTUsername          *string           `gorm:"column:mqtt_username;size:64" json:"-"`
+	MQTTUsername          *string           `gorm:"column:mqtt_username" json:"-"`
 	MQTTPasswordHash      string            `gorm:"column:mqtt_password_hash" json:"-"`
 	LifecycleStatus       string            `gorm:"column:lifecycle_status;not null;default:'pending'" json:"lifecycleStatus,omitempty"`
 	RegisteredAt          *time.Time        `gorm:"column:registered_at" json:"registeredAt,omitempty"`

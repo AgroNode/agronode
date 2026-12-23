@@ -21,17 +21,22 @@ func NewGormDeviceRepository(database *gorm.DB) *GormDeviceRepository {
 	return &GormDeviceRepository{database: database}
 }
 
-// Create creates a new device or returns existing one (idempotent)
+// Create creates a new device or returns existing one (idempotent); device is reloaded with the stored row.
 func (repository *GormDeviceRepository) Create(ctx context.Context, device *models.Device) error {
-	// Use ON CONFLICT to make registration idempotent. A hardware ID is only
-	// filled in when the existing row has none; it is never overwritten.
+	// Another registration may insert the same device_id after the caller's lookup, so ownership and hardware ID
+	// are checked by the upsert itself. Both are only filled in when missing, never overwritten.
 	result := repository.database.WithContext(ctx).
 		Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "device_id"}},
 			DoUpdates: clause.Set{
 				{Column: clause.Column{Name: "updated_at"}, Value: gorm.Expr("excluded.updated_at")},
-				{Column: clause.Column{Name: "hardware_id"}, Value: gorm.Expr("COALESCE(devices.hardware_id, excluded.hardware_id)")},
+				{Column: clause.Column{Name: "organization_id"}, Value: gorm.Expr("COALESCE(NULLIF(devices.organization_id, 0), excluded.organization_id)")},
+				{Column: clause.Column{Name: "hardware_id"}, Value: gorm.Expr("COALESCE(NULLIF(devices.hardware_id, ''), excluded.hardware_id)")},
 			},
+			Where: clause.Where{Exprs: []clause.Expression{
+				gorm.Expr("(excluded.organization_id IS NULL OR COALESCE(devices.organization_id, 0) IN (0, excluded.organization_id))"),
+				gorm.Expr("(excluded.hardware_id IS NULL OR COALESCE(devices.hardware_id, '') IN ('', excluded.hardware_id))"),
+			}},
 		}).
 		Create(device)
 
@@ -39,26 +44,34 @@ func (repository *GormDeviceRepository) Create(ctx context.Context, device *mode
 		return translateHardwareIDError(result.Error)
 	}
 
-	if device.HardwareID == nil {
-		return nil
+	if result.RowsAffected == 0 {
+		return repository.registrationConflict(ctx, device.DeviceID, device.OrganizationID)
 	}
 
-	// A concurrent registration of the same device_id is resolved by the upsert
-	// above, so confirm what was actually stored instead of trusting the request.
-	var stored *string
-	if err := repository.database.WithContext(ctx).
-		Model(&models.Device{}).
-		Where("device_id = ?", device.DeviceID).
-		Select("hardware_id").
-		Scan(&stored).Error; err != nil {
+	var stored models.Device
+	if err := repository.database.WithContext(ctx).Where("device_id = ?", device.DeviceID).First(&stored).Error; err != nil {
 		return err
 	}
-
-	if stored != nil && *stored != *device.HardwareID {
-		return ErrHardwareIDMismatch
-	}
+	*device = stored
 
 	return nil
+}
+
+// registrationConflict explains why a conditional registration write matched no row.
+// A foreign or missing device must look the same to the caller.
+func (repository *GormDeviceRepository) registrationConflict(ctx context.Context, deviceID string, organizationID *uint) error {
+	var stored models.Device
+	if err := repository.database.WithContext(ctx).Where("device_id = ?", deviceID).First(&stored).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrDeviceNotFound
+		}
+		return err
+	}
+	if organizationID != nil && stored.OrganizationID != nil && *stored.OrganizationID != 0 && *stored.OrganizationID != *organizationID {
+		return ErrDeviceNotFound
+	}
+
+	return ErrHardwareIDMismatch
 }
 
 // GetByDeviceID retrieves a device by its device_id
@@ -82,15 +95,23 @@ func (repository *GormDeviceRepository) GetByDeviceID(ctx context.Context, devic
 	return &device, nil
 }
 
+// fieldsWithDedicatedWriters are excluded from Update, whose callers read the whole row first: writing their
+// copy back could undo a concurrent claim, revocation or credential rotation.
+var fieldsWithDedicatedWriters = []string{
+	"OrganizationID", "HardwareID",
+	"MQTTUsername", "MQTTPasswordHash", "LifecycleStatus", "RegisteredAt", "CredentialsRotatedAt",
+}
+
 // Update updates an existing device
 func (repository *GormDeviceRepository) Update(ctx context.Context, device *models.Device) error {
 	device.UpdatedAt = time.Now()
 	result := repository.database.WithContext(ctx).
 		Model(device).
+		Omit(fieldsWithDedicatedWriters...).
 		Updates(device)
 
 	if result.Error != nil {
-		return translateHardwareIDError(result.Error)
+		return result.Error
 	}
 
 	if result.RowsAffected == 0 {
@@ -98,6 +119,31 @@ func (repository *GormDeviceRepository) Update(ctx context.Context, device *mode
 	}
 
 	return nil
+}
+
+// BindRegistration uses one conditional UPDATE, so a conflict on either value changes neither.
+func (repository *GormDeviceRepository) BindRegistration(ctx context.Context, deviceID string, organizationID *uint, hardwareID *string) error {
+	db := repository.database.WithContext(ctx).Model(&models.Device{}).Where("device_id = ?", deviceID)
+	values := map[string]any{"updated_at": time.Now()}
+
+	if organizationID != nil {
+		db = db.Where("(organization_id IS NULL OR organization_id = 0 OR organization_id = ?)", *organizationID)
+		values["organization_id"] = *organizationID
+	}
+	if hardwareID != nil {
+		db = db.Where("(hardware_id IS NULL OR hardware_id = '' OR hardware_id = ?)", *hardwareID)
+		values["hardware_id"] = *hardwareID
+	}
+
+	result := db.Updates(values)
+	if result.Error != nil {
+		return translateHardwareIDError(result.Error)
+	}
+	if result.RowsAffected > 0 {
+		return nil
+	}
+
+	return repository.registrationConflict(ctx, deviceID, organizationID)
 }
 
 // List retrieves devices with pagination, optional status filter and search

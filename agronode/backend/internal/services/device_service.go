@@ -93,14 +93,14 @@ func (service *DeviceService) ListSensors(ctx context.Context, deviceID string) 
 // A device without an organization is claimed by the caller's organization; one
 // owned by another organization is left untouched and reported as ErrDeviceNotFound.
 // hardwareID is the ESP32 factory MAC; it is an identifier only, never proof of ownership.
-// An empty value means "not provided" (e.g. MQTT auto-registration); the HTTP handler requires it.
+// Only the empty string means "not provided" (e.g. MQTT auto-registration); the HTTP handler requires it.
 func (service *DeviceService) RegisterDevice(ctx context.Context, deviceID string, hardwareID string, deviceType string, firmwareVersion string, metadata models.DeviceMetadata, apiKey string, provisioningToken string, tags []string) (*models.Device, error) {
 	if err := validateDeviceID(deviceID); err != nil {
 		return nil, err
 	}
 
 	normalizedHardwareID := ""
-	if strings.TrimSpace(hardwareID) != "" {
+	if hardwareID != "" {
 		var hardwareErr error
 		normalizedHardwareID, hardwareErr = NormalizeHardwareID(hardwareID)
 		if hardwareErr != nil {
@@ -121,19 +121,14 @@ func (service *DeviceService) RegisterDevice(ctx context.Context, deviceID strin
 
 	normalizedFirmware := strings.TrimSpace(firmwareVersion)
 
+	var claimOrganizationID *uint
 	existingDevice, err := service.repository.GetByDeviceID(ctx, deviceID)
 	if errors.Is(err, repositories.ErrDeviceNotFound) {
 		if organizationID, hasOrganizationID := tenancy.OrganizationIDFromContext(ctx); hasOrganizationID {
 			globalDevice, globalErr := service.repository.GetByDeviceID(context.Background(), deviceID)
 			if globalErr == nil && globalDevice != nil {
 				if globalDevice.OrganizationID == nil || *globalDevice.OrganizationID == 0 {
-					if hardwareIDConflicts(globalDevice, normalizedHardwareID) {
-						return nil, ErrHardwareIDMismatch
-					}
-					globalDevice.OrganizationID = &organizationID
-					if updateErr := service.repository.Update(context.Background(), globalDevice); updateErr != nil {
-						return nil, updateErr
-					}
+					claimOrganizationID = &organizationID
 				} else if *globalDevice.OrganizationID != organizationID {
 					return nil, repositories.ErrDeviceNotFound
 				}
@@ -151,13 +146,25 @@ func (service *DeviceService) RegisterDevice(ctx context.Context, deviceID strin
 	if err == nil && existingDevice != nil {
 		shouldUpdate := false
 
-		if normalizedHardwareID != "" {
-			if hardwareIDConflicts(existingDevice, normalizedHardwareID) {
-				return nil, ErrHardwareIDMismatch
+		if hardwareIDConflicts(existingDevice, normalizedHardwareID) {
+			return nil, ErrHardwareIDMismatch
+		}
+
+		var newHardwareID *string
+		if normalizedHardwareID != "" && (existingDevice.HardwareID == nil || *existingDevice.HardwareID == "") {
+			newHardwareID = &normalizedHardwareID
+		}
+
+		// Claim and hardware ID are written together, so a rejected registration leaves the device as it was.
+		if claimOrganizationID != nil || newHardwareID != nil {
+			if bindErr := service.repository.BindRegistration(ctx, deviceID, claimOrganizationID, newHardwareID); bindErr != nil {
+				return nil, bindErr
 			}
-			if existingDevice.HardwareID == nil || *existingDevice.HardwareID == "" {
-				existingDevice.HardwareID = &normalizedHardwareID
-				shouldUpdate = true
+			if claimOrganizationID != nil {
+				existingDevice.OrganizationID = claimOrganizationID
+			}
+			if newHardwareID != nil {
+				existingDevice.HardwareID = newHardwareID
 				service.logAudit("device.hardware_id_set", "deviceId", deviceID, "hardwareId", normalizedHardwareID)
 			}
 		}

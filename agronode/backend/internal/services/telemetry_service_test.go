@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"agronode/backend/internal/application/ports/outbound"
 	telemetryusecase "agronode/backend/internal/application/usecases/telemetry"
 	domaintelemetry "agronode/backend/internal/domain/telemetry"
 	domaintrigger "agronode/backend/internal/domain/trigger"
@@ -90,6 +91,7 @@ type triggerPublisherStub struct {
 type triggerRepositoryStub struct {
 	executions       []models.IrrigationExecution
 	saveExecutionErr error
+	confirmed        chan uint64
 }
 
 func (stub *triggerRepositoryStub) Upsert(context.Context, string, string, models.SensorTrigger) error {
@@ -108,12 +110,20 @@ func (stub *triggerRepositoryStub) DeleteByDeviceAndSensor(context.Context, stri
 	return nil
 }
 
-func (stub *triggerRepositoryStub) SaveExecution(_ context.Context, execution models.IrrigationExecution) error {
+func (stub *triggerRepositoryStub) SaveExecution(_ context.Context, execution models.IrrigationExecution) (uint64, error) {
 	if stub.saveExecutionErr != nil {
-		return stub.saveExecutionErr
+		return 0, stub.saveExecutionErr
 	}
 
 	stub.executions = append(stub.executions, execution)
+	return uint64(len(stub.executions)), nil
+}
+
+func (stub *triggerRepositoryStub) ConfirmExecution(ctx context.Context, executionID uint64) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	stub.confirmed <- executionID
 	return nil
 }
 
@@ -811,6 +821,46 @@ func TestTelemetryService_PersistsExecutionAttempts(t *testing.T) {
 			t.Fatalf("expected error message %q, got %q", "broker unavailable", *execution.ErrorMessage)
 		}
 	})
+}
+
+func TestTelemetryService_UnconfirmedActivationIsReconciled(t *testing.T) {
+	for name, late := range map[string]error{"late acknowledgement": nil, "never confirmed": errors.New("connection lost")} {
+		t.Run(name, func(t *testing.T) {
+			outcome, waited := make(chan error), make(chan struct{})
+			publisher := &triggerPublisherStub{err: &outbound.UnconfirmedActivationError{
+				Cause: errors.New("no broker acknowledgement"),
+				AwaitConfirmation: func() error {
+					defer close(waited)
+					return <-outcome
+				},
+			}}
+			triggerRepository := &triggerRepositoryStub{confirmed: make(chan uint64, 1)}
+			service := NewTelemetryService(&telemetryRepositoryStub{}, nil)
+			service.SetTriggerPublisher(publisher)
+			service.SetTriggerRepository(triggerRepository)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			service.publishActivationCommand(ctx, domaintrigger.ActivationCommand{DeviceID: "pump-1", Trigger: "above_max"}, "reason")
+			cancel() // The request is over by the time the acknowledgement arrives.
+
+			if len(triggerRepository.executions) != 1 || triggerRepository.executions[0].Status != models.IrrigationExecutionStatusUnknown {
+				t.Fatalf("expected one execution with an unknown outcome, got %+v", triggerRepository.executions)
+			}
+
+			outcome <- late
+			<-waited
+			select {
+			case id := <-triggerRepository.confirmed:
+				if late != nil || id != 1 {
+					t.Fatalf("unexpected confirmation of execution %d", id)
+				}
+			case <-time.After(200 * time.Millisecond):
+				if late == nil {
+					t.Fatal("a late acknowledgement must confirm the execution")
+				}
+			}
+		})
+	}
 }
 
 func TestTelemetryService_FuzzyHTTPAction(t *testing.T) {

@@ -374,6 +374,12 @@ Response: `200 OK`
 ]
 ```
 
+`status` is one of:
+
+- `succeeded`: the broker acknowledged the command
+- `failed`: the command was not sent
+- `unknown`: the command was sent but not acknowledged, so the device may still have received it. It changes to `succeeded` if the acknowledgement arrives later
+
 ---
 
 ### GET /api/data/:deviceId/:sensorId
@@ -775,10 +781,115 @@ Fuzzy triggers accept these `membershipFunctions[].type` values:
 | `bell` | `[width, slope, center]` | `width > 0`, `slope > 0`; `1 / (1 + abs((x-center)/width)^(2*slope))` |
 | `sigmoid` | `[center, slope]` | `slope != 0`; negative slope gives a falling curve |
 
-## Device provisioning (Phase 2)
-- `POST /api/v1/devices/register` (public, HTTPS, rate limited): `{hardwareId, provisioningToken}` -> 201 `{deviceId, hardwareId, organizationId, assetUnitId, mqtt:{username, clientId, password}}`.
-- `POST /api/devices/provisioning-tokens` (session auth)
-- `POST /api/devices/:deviceId/credentials/rotate` (session auth)
-- `PATCH /api/devices/:deviceId/lifecycle` (session auth)
+## Device provisioning
 
-Details: [docs/DEVICE_PROVISIONING.md](../../docs/DEVICE_PROVISIONING.md).
+A board registers with a one-time token and gets its own MQTT credentials. Background: [DEVICE_PROVISIONING.md](../../docs/DEVICE_PROVISIONING.md). Steps for a real board: [firmware README](../../firmware/esp32_dht22_publisher/README.md).
+
+All routes except `POST /api/v1/devices/register` need a session. Tokens and passwords are returned only once.
+
+### POST /api/devices/provisioning-tokens
+
+Issues a one-time token.
+
+Request body:
+
+```json
+{
+  "organizationId": 1,
+  "assetUnitId": 5,
+  "ttlHours": 24
+}
+```
+
+- `organizationId` is required only for an admin without a selected organization
+- `assetUnitId` is optional and must belong to the organization
+- `ttlHours` is optional: 24 by default, 168 at most
+
+Response: `201 Created`
+
+```json
+{
+  "provisioningToken": "<token>",
+  "expiresAt": "2026-06-02T12:00:00Z",
+  "organizationId": 1,
+  "assetUnitId": 5
+}
+```
+
+Possible errors:
+
+- `400` for a missing organization, a `ttlHours` outside 0-168, or an `assetUnitId` from another organization
+- `403` when the token is for an organization other than the caller's
+
+### POST /api/v1/devices/register
+
+Called by the board, without a session. Requires HTTPS and is limited to 10 attempts per minute per IP address (`DEVICE_REGISTRATION_RATE_LIMIT_PER_MIN`).
+
+Request body:
+
+```json
+{
+  "hardwareId": "AA:BB:CC:DD:EE:FF",
+  "provisioningToken": "<token>"
+}
+```
+
+Response: `201 Created`
+
+```json
+{
+  "deviceId": "6ee0db96-89a2-4815-a483-a8db808b8663",
+  "hardwareId": "AABBCCDDEEFF",
+  "organizationId": 1,
+  "assetUnitId": 5,
+  "mqtt": {
+    "username": "6ee0db96-89a2-4815-a483-a8db808b8663",
+    "clientId": "6ee0db96-89a2-4815-a483-a8db808b8663",
+    "password": "<password>"
+  }
+}
+```
+
+The MQTT client must use `clientId` as its client ID; the broker rejects any other.
+
+Possible errors:
+
+- `400` for an invalid `hardwareId` or request body
+- `401` when the token is unknown, expired or already used
+- `403` when the request is not HTTPS, or the proxy that terminated TLS is not in `TRUSTED_PROXIES`
+- `409` when the hardware ID is already registered; the token stays valid
+- `413` when the request body is larger than 4 KB
+- `429` for too many attempts
+
+### POST /api/devices/:deviceId/credentials/rotate
+
+Creates a new MQTT password and activates a `pending` device. The old password stops working immediately.
+
+Response: `200 OK` with `deviceId` and the same `mqtt` object as above.
+
+Possible errors:
+
+- `404` when the device does not exist, belongs to another organization, or is `disabled` or `revoked`
+
+### PATCH /api/devices/:deviceId/lifecycle
+
+Request body:
+
+```json
+{ "status": "disabled" }
+```
+
+| Status | Effect |
+|---|---|
+| `active` | Device may connect. It must already have credentials |
+| `disabled` | Device may not connect until it is set to `active` again |
+| `revoked` | Permanent. The same board cannot register again |
+
+A device that is already connected can no longer publish, but stays connected until its session ends.
+
+Response: `200 OK` with `deviceId` and `lifecycleStatus`.
+
+Possible errors:
+
+- `400` for an unknown status
+- `404` when the device does not exist, belongs to another organization, is `revoked`, or has no credentials and the status is `active`

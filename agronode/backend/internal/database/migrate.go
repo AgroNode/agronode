@@ -42,6 +42,7 @@ var orderedMigrations = []migration{
 	{Version: "000023", File: "migrations/000023_move_sensor_data_to_timescaledb.up.sql"},
 	{Version: "000024", File: "migrations/000024_add_device_hardware_id.up.sql"},
 	{Version: "000025", File: "migrations/000025_secure_device_provisioning.up.sql"},
+	{Version: "000026", File: "migrations/000026_widen_device_mqtt_username.up.sql"},
 }
 
 func RunMigrations(context context.Context, db *gorm.DB, logger *slog.Logger) error {
@@ -75,13 +76,17 @@ func applyMigrations(context context.Context, db *gorm.DB, logger *slog.Logger, 
 			return fmt.Errorf("read migration %s: %w", migration.File, readErr)
 		}
 
-		if err := db.WithContext(context).Exec(string(sqlBytes)).Error; err != nil {
-			return fmt.Errorf("execute migration %s: %w", migration.Version, err)
-		}
-
-		if err := db.WithContext(context).
-			Exec("INSERT INTO schema_migrations(version) VALUES (?)", migration.Version).Error; err != nil {
-			return fmt.Errorf("record migration %s: %w", migration.Version, err)
+		// One transaction, so an interrupted start never leaves a migration applied but unrecorded.
+		if err := db.WithContext(context).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec(string(sqlBytes)).Error; err != nil {
+				return fmt.Errorf("execute migration %s: %w", migration.Version, err)
+			}
+			if err := tx.Exec("INSERT INTO schema_migrations(version) VALUES (?)", migration.Version).Error; err != nil {
+				return fmt.Errorf("record migration %s: %w", migration.Version, err)
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
 
 		logger.Info("migration applied", "version", migration.Version, "file", migration.File)

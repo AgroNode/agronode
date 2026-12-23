@@ -12,9 +12,12 @@ import (
 )
 
 type deviceRepositoryStub struct {
-	created        []*models.Device
-	listed         []models.Device
-	listQueryInput repositories.DeviceListQuery
+	bindCalls           int
+	boundOrganizationID *uint
+	boundHardwareID     *string
+	created             []*models.Device
+	listed              []models.Device
+	listQueryInput      repositories.DeviceListQuery
 
 	getByDeviceIDResult *models.Device
 	getByDeviceIDError  error
@@ -86,6 +89,12 @@ func (repository *deviceRepositoryStub) Update(_ context.Context, device *models
 	if repository.updateError != nil {
 		return repository.updateError
 	}
+	return nil
+}
+
+func (repository *deviceRepositoryStub) BindRegistration(_ context.Context, _ string, organizationID *uint, hardwareID *string) error {
+	repository.bindCalls++
+	repository.boundOrganizationID, repository.boundHardwareID = organizationID, hardwareID
 	return nil
 }
 
@@ -719,6 +728,14 @@ func TestDeviceService_RegisterDevice_HardwareID(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects whitespace-only hardware id", func(t *testing.T) {
+		repository := &deviceRepositoryStub{getByDeviceIDFunc: notFound}
+		_, err := NewDeviceService(repository, nil).RegisterDevice(context.Background(), "esp32-lab", "   ", "publisher", "", models.DeviceMetadata{}, "", "", nil)
+		if !errors.Is(err, ErrDeviceValidation) || len(repository.created) != 0 {
+			t.Fatalf("expected validation error and no device, got %v", err)
+		}
+	})
+
 	t.Run("fills missing hardware id on existing device", func(t *testing.T) {
 		existing := &models.Device{DeviceID: "esp32-lab"}
 		repository := &deviceRepositoryStub{getByDeviceIDResult: existing}
@@ -728,7 +745,7 @@ func TestDeviceService_RegisterDevice_HardwareID(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if device.HardwareID == nil || *device.HardwareID != "AABBCCDDEEFF" || repository.updateInput == nil {
+		if device.HardwareID == nil || *device.HardwareID != "AABBCCDDEEFF" || repository.boundHardwareID == nil || *repository.boundHardwareID != "AABBCCDDEEFF" {
 			t.Fatalf("expected hardware id to be set and persisted, got %v", device.HardwareID)
 		}
 	})
@@ -752,7 +769,7 @@ func TestDeviceService_RegisterDevice_HardwareID(t *testing.T) {
 		if !errors.Is(err, ErrHardwareIDMismatch) {
 			t.Fatalf("expected mismatch error, got %v", err)
 		}
-		if repository.updateInput != nil || stored != "AABBCCDDEEFF" {
+		if repository.updateInput != nil || repository.bindCalls != 0 || stored != "AABBCCDDEEFF" {
 			t.Fatal("stored hardware id must not change")
 		}
 	})
@@ -775,7 +792,7 @@ func TestDeviceService_RegisterDevice_HardwareID(t *testing.T) {
 		if !errors.Is(err, ErrHardwareIDMismatch) {
 			t.Fatalf("expected mismatch error, got %v", err)
 		}
-		if repository.updateInput != nil {
+		if repository.updateInput != nil || repository.bindCalls != 0 {
 			t.Fatal("device must not be claimed by the organization when the hardware id does not match")
 		}
 	})

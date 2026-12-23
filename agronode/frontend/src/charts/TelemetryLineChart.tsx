@@ -374,7 +374,7 @@ export function TelemetryLineChart({
                     <ReferenceLine
                       key={'trigger-' + event.ruleId + '-' + time}
                       x={time}
-                      stroke={event.status === 'succeeded' ? '#f59e0b' : '#dc2626'}
+                      stroke={event.status === 'succeeded' ? '#f59e0b' : event.status === 'unknown' ? '#6b7280' : '#dc2626'}
                       strokeWidth={2}
                       label={{
                         value: '⚡ ' + new Date(time).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }),

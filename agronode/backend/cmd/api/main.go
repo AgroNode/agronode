@@ -34,6 +34,11 @@ func main() {
 		logger.Error("insecure production configuration", "error", err)
 		os.Exit(1)
 	}
+	trustedProxies, err := cfg.ParseTrustedProxies()
+	if err != nil {
+		logger.Error("invalid configuration", "error", err)
+		os.Exit(1)
+	}
 
 	startupContext, startupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer startupCancel()
@@ -134,6 +139,7 @@ func main() {
 	router := server.NewRouter(logger, cfg.SessionSecret, authService, telemetryService, streamControlService, telemetryService, deviceService, organizationService, realtimeHub, adminChatLLM, provisioningService, handlers.ProvisioningOptions{
 		RequireHTTPS:      cfg.RegistrationRequireHTTPS,
 		RegisterRateLimit: cfg.RegistrationRateLimit,
+		TrustedProxies:    trustedProxies,
 	})
 	httpServer := &http.Server{
 		Addr:              ":" + cfg.AppPort,

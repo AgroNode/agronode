@@ -424,7 +424,11 @@ func TestMigration000024_ConcurrentRegistrationsOnPostgres(t *testing.T) {
 	repository := repositories.NewGormDeviceRepository(db)
 
 	// Seed the columns the model writes that the pre-000024 test table lacks.
-	if err := db.Exec("ALTER TABLE devices ADD COLUMN organization_id BIGINT, ADD COLUMN asset_unit_id BIGINT").Error; err != nil {
+	if err := db.Exec(`ALTER TABLE devices
+		ADD COLUMN organization_id BIGINT, ADD COLUMN asset_unit_id BIGINT,
+		ADD COLUMN mqtt_username TEXT, ADD COLUMN mqtt_password_hash TEXT,
+		ADD COLUMN lifecycle_status VARCHAR(16) NOT NULL DEFAULT 'pending',
+		ADD COLUMN registered_at TIMESTAMPTZ, ADD COLUMN credentials_rotated_at TIMESTAMPTZ`).Error; err != nil {
 		t.Fatalf("add model columns: %v", err)
 	}
 
@@ -492,4 +496,44 @@ func TestMigration000024_ConcurrentRegistrationsOnPostgres(t *testing.T) {
 			t.Fatalf("expected exactly one successful registration, got %d (%v)", succeeded, results)
 		}
 	})
+}
+
+func TestMigrationsProvisioning_RetryAndLongUsername(t *testing.T) {
+	db := newDevicesBeforeHardwareID(t)
+	applyHardwareIDMigration(t, db)
+	if err := db.Exec("CREATE TABLE organizations (id BIGSERIAL PRIMARY KEY); CREATE TABLE asset_units (id BIGSERIAL PRIMARY KEY)").Error; err != nil {
+		t.Fatal(err)
+	}
+	steps := []migration{
+		{Version: "000025", File: "migrations/000025_secure_device_provisioning.up.sql"},
+		{Version: "000026", File: "migrations/000026_widen_device_mqtt_username.up.sql"},
+	}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		if err := applyMigrations(context.Background(), db, testLogger(), migrationFiles, steps); err != nil {
+			t.Fatalf("attempt %d: %v", attempt, err)
+		}
+		// Simulate an older backend that stopped before recording the versions.
+		if err := db.Exec("DELETE FROM schema_migrations WHERE version IN ('000025', '000026')").Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := db.Exec("UPDATE devices SET mqtt_username = repeat('x', 255) WHERE device_id = 'legacy-1'").Error; err != nil {
+		t.Fatalf("a 255 character username must fit: %v", err)
+	}
+}
+
+func TestApplyMigrations_RollsBackWhenVersionCannotBeRecorded(t *testing.T) {
+	db := newDevicesBeforeHardwareID(t)
+	if err := db.Exec("ALTER TABLE schema_migrations ADD CONSTRAINT block CHECK (version <> '000024')").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := applyMigrations(context.Background(), db, testLogger(), migrationFiles, hardwareIDMigrationStep); err == nil {
+		t.Fatal("expected recording the version to fail")
+	}
+	if _, exists := deviceColumns(t, db)["hardware_id"]; exists {
+		t.Fatal("the migration must be rolled back together with its version record")
+	}
 }
