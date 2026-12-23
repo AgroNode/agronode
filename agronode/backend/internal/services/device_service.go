@@ -86,7 +86,9 @@ func (service *DeviceService) ListSensors(ctx context.Context, deviceID string) 
 	return service.sensorRepository.ListByDeviceID(ctx, deviceID)
 }
 
-// RegisterDevice registers a new device or returns existing one (idempotent)
+// RegisterDevice registers a new device or returns existing one (idempotent).
+// A device without an organization is claimed by the caller's organization; one
+// owned by another organization is left untouched and reported as ErrDeviceNotFound.
 func (service *DeviceService) RegisterDevice(ctx context.Context, deviceID string, deviceType string, firmwareVersion string, metadata models.DeviceMetadata, apiKey string, provisioningToken string, tags []string) (*models.Device, error) {
 	if err := validateDeviceID(deviceID); err != nil {
 		return nil, err
@@ -115,6 +117,8 @@ func (service *DeviceService) RegisterDevice(ctx context.Context, deviceID strin
 					if updateErr := service.repository.Update(context.Background(), globalDevice); updateErr != nil {
 						return nil, updateErr
 					}
+				} else if *globalDevice.OrganizationID != organizationID {
+					return nil, repositories.ErrDeviceNotFound
 				}
 				existingDevice = globalDevice
 				err = nil

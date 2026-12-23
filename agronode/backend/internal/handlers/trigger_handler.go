@@ -312,7 +312,7 @@ func (handler *triggerHandler) setSensorTrigger(context *gin.Context) {
 	}
 
 	if err := handler.service.SetSensorTrigger(requestContext, deviceID, sensorID, trigger); err != nil {
-		if errors.Is(err, repositories.ErrNotFound) {
+		if errors.Is(err, repositories.ErrNotFound) || errors.Is(err, repositories.ErrDeviceNotFound) {
 			context.JSON(http.StatusNotFound, gin.H{"error": "device not found in organization"})
 			return
 		}

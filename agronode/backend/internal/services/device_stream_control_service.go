@@ -14,10 +14,11 @@ import (
 type DeviceStreamControlService struct {
 	logger    *slog.Logger
 	publisher outbound.ActivationPublisher
+	devices   DeviceLookup
 }
 
-func NewDeviceStreamControlService(logger *slog.Logger, publisher outbound.ActivationPublisher) *DeviceStreamControlService {
-	return &DeviceStreamControlService{logger: logger, publisher: publisher}
+func NewDeviceStreamControlService(logger *slog.Logger, publisher outbound.ActivationPublisher, devices DeviceLookup) *DeviceStreamControlService {
+	return &DeviceStreamControlService{logger: logger, publisher: publisher, devices: devices}
 }
 
 func (service *DeviceStreamControlService) SetTelemetryStreaming(ctx context.Context, deviceID string, sensorID string, enabled bool) error {
@@ -29,6 +30,10 @@ func (service *DeviceStreamControlService) SetTelemetryStreaming(ctx context.Con
 	trimmedSensorID := strings.TrimSpace(sensorID)
 	if trimmedSensorID == "" {
 		trimmedSensorID = "all"
+	}
+
+	if err := ensureDeviceAccess(ctx, service.devices, trimmedDeviceID); err != nil {
+		return err
 	}
 
 	if service.publisher == nil {

@@ -25,6 +25,7 @@ type TelemetryService struct {
 	repository             repositories.TelemetryRepository
 	triggerRepository      repositories.TriggerRepository
 	sensorRepository       repositories.SensorRepository
+	devices                DeviceLookup
 	logger                 *slog.Logger
 	broadcaster            TelemetryBroadcaster
 	triggerPublisher       outbound.ActivationPublisher
@@ -102,6 +103,11 @@ func (service *TelemetryService) SetSensorRepository(repository repositories.Sen
 	service.sensorRepository = repository
 }
 
+// SetDeviceLookup sets the lookup used to check device ownership when configuring triggers.
+func (service *TelemetryService) SetDeviceLookup(devices DeviceLookup) {
+	service.devices = devices
+}
+
 func (service *TelemetryService) SetSensorTrigger(ctx context.Context, deviceID, sensorID string, trigger models.SensorTrigger) error {
 	trimmedDeviceID := strings.TrimSpace(deviceID)
 	if trimmedDeviceID == "" {
@@ -128,12 +134,6 @@ func (service *TelemetryService) SetSensorTrigger(ctx context.Context, deviceID,
 		trigger.TargetDeviceID = strings.TrimSpace(trigger.TargetDeviceID)
 	}
 
-	if service.sensorRepository != nil {
-		if err := service.sensorRepository.Upsert(ctx, trimmedDeviceID, trimmedSensorID); err != nil {
-			return err
-		}
-	}
-
 	// validate fuzzy config if present
 	if len(trigger.FuzzyConfig) > 0 {
 		var ft fuzzy.FuzzyTrigger
@@ -142,6 +142,22 @@ func (service *TelemetryService) SetSensorTrigger(ctx context.Context, deviceID,
 		}
 		if err := fuzzy.ValidateFuzzyTrigger(ft); err != nil {
 			return fmt.Errorf("%w: %v", ErrValidation, err)
+		}
+	}
+
+	// Check both devices before anything is stored.
+	if err := ensureDeviceAccess(ctx, service.devices, trimmedDeviceID); err != nil {
+		return err
+	}
+	if trigger.TargetDeviceID != trimmedDeviceID {
+		if err := ensureDeviceAccess(ctx, service.devices, trigger.TargetDeviceID); err != nil {
+			return err
+		}
+	}
+
+	if service.sensorRepository != nil {
+		if err := service.sensorRepository.Upsert(ctx, trimmedDeviceID, trimmedSensorID); err != nil {
+			return err
 		}
 	}
 
