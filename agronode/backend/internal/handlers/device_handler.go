@@ -87,6 +87,11 @@ func (handler *deviceHandler) registerDevice(ctx *gin.Context) {
 	if err != nil {
 		handler.logger.Error("device registration failed", "deviceId", req.DeviceID, "error", err)
 
+		if errors.Is(err, repositories.ErrDeviceNotFound) {
+			ctx.JSON(http.StatusNotFound, gin.H{"error": "device not found"})
+			return
+		}
+
 		if errors.Is(err, services.ErrDeviceValidation) {
 			ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return

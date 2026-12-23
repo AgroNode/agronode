@@ -3,6 +3,7 @@ package mqtt
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	domaintelemetry "agronode/backend/internal/domain/telemetry"
 	domaintrigger "agronode/backend/internal/domain/trigger"
 	"agronode/backend/internal/models"
+	"agronode/backend/internal/repositories"
 	"agronode/backend/internal/tenancy"
 	paho "github.com/eclipse/paho.mqtt.golang"
 	"golang.org/x/sync/singleflight"
@@ -170,6 +172,21 @@ func (client *Client) SetDefaultOrganizationID(organizationID uint) {
 	client.defaultOrganizationID = organizationID
 }
 
+// registerDevice registers new and unowned devices in the default organization.
+// A device owned by another organization is reported as not found in that scope;
+// since the message comes from the device itself and not from a user, it is then
+// refreshed without a scope, which leaves its organization unchanged.
+func (client *Client) registerDevice(ctx context.Context, deviceID, firmwareVersion string, metadata models.DeviceMetadata, tags []string) error {
+	scopedContext := tenancy.WithOrganizationID(ctx, client.defaultOrganizationID)
+
+	_, err := client.registrar.RegisterDevice(scopedContext, deviceID, "publisher", firmwareVersion, metadata, "", "", tags)
+	if client.defaultOrganizationID != 0 && errors.Is(err, repositories.ErrDeviceNotFound) {
+		_, err = client.registrar.RegisterDevice(ctx, deviceID, "publisher", firmwareVersion, metadata, "", "", tags)
+	}
+
+	return err
+}
+
 func (client *Client) ensureDeviceRegistration(ctx context.Context, deviceID string) error {
 	// Check cache first
 	client.registrationMu.RLock()
@@ -182,12 +199,7 @@ func (client *Client) ensureDeviceRegistration(ctx context.Context, deviceID str
 
 	// Use singleflight to ensure only one registration attempt per device
 	_, err, _ := client.registrationGroup.Do(deviceID, func() (interface{}, error) {
-		registrationContext := ctx
-		if client.defaultOrganizationID != 0 {
-			registrationContext = tenancy.WithOrganizationID(registrationContext, client.defaultOrganizationID)
-		}
-
-		if _, err := client.registrar.RegisterDevice(registrationContext, deviceID, "publisher", "", models.DeviceMetadata{}, "", "", nil); err != nil {
+		if err := client.registerDevice(ctx, deviceID, "", models.DeviceMetadata{}, nil); err != nil {
 			return nil, err
 		}
 
@@ -228,12 +240,7 @@ func (client *Client) handleMessage(_ paho.Client, message paho.Message) {
 			registration.DeviceID = deviceID
 		}
 
-		registrationContext := context.Background()
-		if client.defaultOrganizationID != 0 {
-			registrationContext = tenancy.WithOrganizationID(registrationContext, client.defaultOrganizationID)
-		}
-
-		if _, err := client.registrar.RegisterDevice(registrationContext, registration.DeviceID, "publisher", registration.FirmwareVersion, registration.Metadata, "", "", registration.Tags); err != nil {
+		if err := client.registerDevice(context.Background(), registration.DeviceID, registration.FirmwareVersion, registration.Metadata, registration.Tags); err != nil {
 			client.logger.Error("device registration from mqtt failed", "deviceId", registration.DeviceID, "error", err)
 			return
 		}

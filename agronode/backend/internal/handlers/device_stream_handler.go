@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"agronode/backend/internal/repositories"
 	"agronode/backend/internal/services"
 	"github.com/gin-gonic/gin"
 )
@@ -73,6 +74,14 @@ func (handler *deviceStreamHandler) setStreamControl(context *gin.Context) {
 		trimmedSensorID = "all"
 	}
 	if err := handler.service.SetTelemetryStreaming(requestContext, deviceID, trimmedSensorID, enabled); err != nil {
+		if errors.Is(err, repositories.ErrDeviceNotFound) {
+			if handler.logger != nil {
+				handler.logger.Warn("set stream control device not found", "deviceId", deviceID, "action", action)
+			}
+			context.JSON(http.StatusNotFound, gin.H{"error": "device not found"})
+			return
+		}
+
 		if errors.Is(err, services.ErrValidation) {
 			if handler.logger != nil {
 				handler.logger.Warn("set stream control validation failed", "deviceId", deviceID, "action", action, "sensorId", trimmedSensorID, "error", err)

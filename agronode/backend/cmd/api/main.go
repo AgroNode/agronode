@@ -91,6 +91,7 @@ func main() {
 	deviceService.SetSensorRepository(sensorRepository)
 	telemetryService.SetTriggerRepository(triggerRepository)
 	telemetryService.SetSensorRepository(sensorRepository)
+	telemetryService.SetDeviceLookup(deviceRepository)
 	realtimeHub := realtime.NewHub(logger)
 	telemetryService.SetBroadcaster(realtimeHub)
 	telemetryService.SetPresenceUpdater(deviceService)
@@ -106,7 +107,7 @@ func main() {
 	mqttClient.SetDeviceRegistrar(deviceService)
 	mqttClient.SetDefaultOrganizationID(cfg.FrontendOrganizationID)
 	telemetryService.SetTriggerPublisher(mqttClient)
-	streamControlService := services.NewDeviceStreamControlService(logger, mqttClient)
+	streamControlService := services.NewDeviceStreamControlService(logger, mqttClient, deviceRepository)
 	mqttErrorChannel := make(chan error, 1)
 
 	go func() {
