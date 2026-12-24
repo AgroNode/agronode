@@ -871,7 +871,21 @@ func (service *TelemetryService) publishActivationCommand(context context.Contex
 		return
 	}
 
-	if err := service.triggerPublisher.PublishActivationCommand(context, command); err != nil {
+	err := service.triggerPublisher.PublishActivationCommand(context, command)
+
+	var unconfirmed *outbound.UnconfirmedActivationError
+	if errors.As(err, &unconfirmed) {
+		if service.logger != nil {
+			service.logger.Warn("activation outcome unknown", "deviceId", command.DeviceID, "triggerType", command.Trigger, "error", err)
+		}
+		executionID, saved := service.persistExecutionAttempt(context, command, reason, models.IrrigationExecutionStatusUnknown, err)
+		if saved && unconfirmed.AwaitConfirmation != nil {
+			go service.reconcileExecution(context, executionID, command, unconfirmed.AwaitConfirmation)
+		}
+		return
+	}
+
+	if err != nil {
 		if service.logger != nil {
 			service.logger.Error("activation publish failed", "deviceId", command.DeviceID, "triggerType", command.Trigger, "error", err)
 		}
@@ -886,9 +900,35 @@ func (service *TelemetryService) publishActivationCommand(context context.Contex
 	}
 }
 
-func (service *TelemetryService) persistExecutionAttempt(context context.Context, command domaintrigger.ActivationCommand, reason, status string, attemptError error) {
-	if service.triggerRepository == nil {
+// reconcileExecution marks an execution as succeeded once a late acknowledgement arrives; otherwise it stays unknown.
+func (service *TelemetryService) reconcileExecution(ctx context.Context, executionID uint64, command domaintrigger.ActivationCommand, awaitConfirmation func() error) {
+	if err := awaitConfirmation(); err != nil {
+		if service.logger != nil {
+			service.logger.Warn("activation was never confirmed", "deviceId", command.DeviceID, "executionId", executionID, "error", err)
+		}
 		return
+	}
+
+	// The telemetry request that fired the trigger may be long gone.
+	updateContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+
+	if err := service.triggerRepository.ConfirmExecution(updateContext, executionID); err != nil {
+		if service.logger != nil {
+			service.logger.Error("confirm trigger execution failed", "deviceId", command.DeviceID, "executionId", executionID, "error", err)
+		}
+		return
+	}
+
+	if service.logger != nil {
+		service.logger.Info("activation confirmed late", "deviceId", command.DeviceID, "executionId", executionID)
+	}
+}
+
+// persistExecutionAttempt reports whether the attempt was stored, and under which ID.
+func (service *TelemetryService) persistExecutionAttempt(context context.Context, command domaintrigger.ActivationCommand, reason, status string, attemptError error) (uint64, bool) {
+	if service.triggerRepository == nil {
+		return 0, false
 	}
 
 	triggeredAt := time.Now().UTC()
@@ -909,21 +949,24 @@ func (service *TelemetryService) persistExecutionAttempt(context context.Context
 		execution.ErrorMessage = &errorMessage
 	}
 
-	if err := service.triggerRepository.SaveExecution(context, execution); err != nil {
+	executionID, err := service.triggerRepository.SaveExecution(context, execution)
+	if err != nil {
 		if service.logger != nil {
 			service.logger.Warn("persist trigger execution failed", "deviceId", command.DeviceID, "ruleId", command.Trigger, "error", err)
 		}
-		return
+		return 0, false
 	}
 
 	if service.logger != nil {
 		if execution.ErrorMessage != nil {
 			service.logger.Info("trigger execution persisted", "deviceId", execution.DeviceID, "ruleId", execution.RuleID, "status", execution.Status, "reason", execution.Reason, "error", *execution.ErrorMessage)
-			return
+			return executionID, true
 		}
 
 		service.logger.Info("trigger execution persisted", "deviceId", execution.DeviceID, "ruleId", execution.RuleID, "status", execution.Status, "reason", execution.Reason)
 	}
+
+	return executionID, true
 }
 
 func (service *TelemetryService) loadDeviceTriggers(context context.Context, deviceID string) error {

@@ -49,6 +49,10 @@ Full API details: `agronode/backend/docs/API.md`
 
 Production deployment: `agronode/docs/PRODUCTION.md`
 
+Connecting an ESP32 board: `agronode/firmware/esp32_dht22_publisher/README.md`
+
+Device provisioning and MQTT access rules: `agronode/docs/DEVICE_PROVISIONING.md`
+
 ## MQTT Contract
 
 Topic:

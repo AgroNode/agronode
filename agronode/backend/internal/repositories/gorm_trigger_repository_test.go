@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ func newTestTriggerDB(t *testing.T) *gorm.DB {
 			organization_id INTEGER,
 			asset_unit_id INTEGER,
 			device_type TEXT NOT NULL DEFAULT 'publisher',
+			hardware_id VARCHAR(64),
 			status TEXT,
 			firmware_version TEXT,
 			metadata TEXT,
@@ -37,6 +39,11 @@ func newTestTriggerDB(t *testing.T) *gorm.DB {
 			discovered_sensors TEXT,
 			api_key_hash TEXT,
 			provisioning_token_hash TEXT,
+			mqtt_username TEXT,
+			mqtt_password_hash TEXT,
+			lifecycle_status TEXT NOT NULL DEFAULT 'pending',
+			registered_at DATETIME,
+			credentials_rotated_at DATETIME,
 			last_seen DATETIME,
 			created_at DATETIME,
 			updated_at DATETIME
@@ -180,7 +187,7 @@ func TestGormTriggerRepository_SaveExecution(t *testing.T) {
 	}
 
 	ctx := tenancy.WithOrganizationID(context.Background(), orgID)
-	if err := repository.SaveExecution(ctx, execution); err != nil {
+	if _, err := repository.SaveExecution(ctx, execution); err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
 
@@ -195,6 +202,41 @@ func TestGormTriggerRepository_SaveExecution(t *testing.T) {
 
 	if saved.ErrorMessage == nil || *saved.ErrorMessage != message {
 		t.Fatalf("expected error message %q, got %v", message, saved.ErrorMessage)
+	}
+}
+
+func TestGormTriggerRepository_ConfirmExecution(t *testing.T) {
+	db := newTestTriggerDB(t)
+	repository := NewGormTriggerRepository(db)
+	ctx := context.Background()
+	message := "no broker acknowledgement"
+
+	save := func(status string) uint64 {
+		t.Helper()
+		id, err := repository.SaveExecution(ctx, models.IrrigationExecution{RuleID: "above_max", DeviceID: "pump-1", Reason: "r", Status: status, ErrorMessage: &message})
+		if err != nil || id == 0 {
+			t.Fatalf("save: id %d, error %v", id, err)
+		}
+		return id
+	}
+	unknown, failed := save(models.IrrigationExecutionStatusUnknown), save(models.IrrigationExecutionStatusFailed)
+
+	if err := repository.ConfirmExecution(ctx, unknown); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	if err := repository.ConfirmExecution(ctx, failed); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("only an unknown outcome can be confirmed, got %v", err)
+	}
+
+	var stored []models.IrrigationExecution
+	if err := db.Order("id").Find(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored[0].Status != models.IrrigationExecutionStatusSucceeded || stored[0].ErrorMessage != nil {
+		t.Fatalf("expected a clean succeeded execution, got %+v", stored[0])
+	}
+	if stored[1].Status != models.IrrigationExecutionStatusFailed || stored[1].ErrorMessage == nil {
+		t.Fatalf("the failed execution must not change, got %+v", stored[1])
 	}
 }
 

@@ -2,6 +2,7 @@ package mqtt
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,9 +10,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"agronode/backend/internal/application/ports/inbound"
+	"agronode/backend/internal/application/ports/outbound"
 	domaintelemetry "agronode/backend/internal/domain/telemetry"
 	domaintrigger "agronode/backend/internal/domain/trigger"
 	"agronode/backend/internal/models"
@@ -20,6 +23,9 @@ import (
 	paho "github.com/eclipse/paho.mqtt.golang"
 	"golang.org/x/sync/singleflight"
 )
+
+// publishTimeout bounds the wait for a broker acknowledgement; it is shorter than the frontend's request timeout.
+const publishTimeout = 5 * time.Second
 
 type DeviceMeta struct {
 	Firmware string `json:"fw"`
@@ -50,18 +56,23 @@ type activationCommandPayload struct {
 }
 
 type DeviceRegistrar interface {
-	RegisterDevice(ctx context.Context, deviceID string, deviceType string, firmwareVersion string, metadata models.DeviceMetadata, apiKey string, provisioningToken string, tags []string) (*models.Device, error)
+	RegisterDevice(ctx context.Context, deviceID string, hardwareID string, deviceType string, firmwareVersion string, metadata models.DeviceMetadata, apiKey string, provisioningToken string, tags []string) (*models.Device, error)
 }
 
 type Client struct {
 	brokerURL               string
 	topic                   string
+	username                string
+	password                string
+	tlsConfig               *tls.Config
 	activationTopicTemplate string
 	logger                  *slog.Logger
 	consumer                TelemetryConsumer
 	registrar               DeviceRegistrar
 	defaultOrganizationID   uint
 	client                  paho.Client
+	publishTimeout          time.Duration
+	reconnects              atomic.Uint64
 	registrationGroup       singleflight.Group
 	registrationMu          sync.RWMutex
 	registrationCache       map[string]time.Time
@@ -75,6 +86,7 @@ func NewClient(brokerURL, topic, activationTopicTemplate string, logger *slog.Lo
 		activationTopicTemplate: activationTopicTemplate,
 		logger:                  logger,
 		consumer:                consumer,
+		publishTimeout:          publishTimeout,
 		registrationCache:       make(map[string]time.Time),
 		registrationCacheTTL:    5 * time.Minute,
 	}
@@ -85,7 +97,8 @@ func (client *Client) PublishActivationCommand(_ context.Context, command domain
 		return fmt.Errorf("device id is required")
 	}
 
-	if client.client == nil || !client.client.IsConnected() {
+	// IsConnected is also true while reconnecting, when a publish would wait for the broker.
+	if client.client == nil || !client.client.IsConnectionOpen() {
 		return fmt.Errorf("mqtt client is not connected")
 	}
 
@@ -95,16 +108,42 @@ func (client *Client) PublishActivationCommand(_ context.Context, command domain
 		return fmt.Errorf("marshal activation command: %w", err)
 	}
 
+	reconnectsBefore := client.reconnects.Load()
 	token := client.client.Publish(topic, 1, false, payloadBytes)
-	token.Wait()
-	if token.Error() != nil {
-		return fmt.Errorf("publish activation command: %w", token.Error())
+	if !token.WaitTimeout(client.publishTimeout) {
+		return &outbound.UnconfirmedActivationError{
+			Cause: fmt.Errorf("publish activation command: no broker acknowledgement within %s", client.publishTimeout),
+			AwaitConfirmation: func() error {
+				<-token.Done()
+				return client.publishOutcome(token, reconnectsBefore)
+			},
+		}
+	}
+	if err := client.publishOutcome(token, reconnectsBefore); err != nil {
+		err = fmt.Errorf("publish activation command: %w", err)
+		if errors.Is(err, paho.ErrNotConnected) {
+			return err
+		}
+		return &outbound.UnconfirmedActivationError{Cause: err}
 	}
 
 	if client.logger != nil {
 		client.logger.Info("mqtt activation command published", "topic", topic, "deviceId", command.DeviceID, "trigger", command.Trigger)
 	}
 
+	return nil
+}
+
+// publishOutcome returns nil only when the broker acknowledged the publish behind a completed token.
+// After a reconnect paho sends the message again under a new token and completes the old one without an error,
+// so a token that lived through a reconnect proves nothing.
+func (client *Client) publishOutcome(token paho.Token, reconnectsBefore uint64) error {
+	if err := token.Error(); err != nil {
+		return err
+	}
+	if client.reconnects.Load() != reconnectsBefore {
+		return errors.New("connection lost before the broker acknowledgement")
+	}
 	return nil
 }
 
@@ -121,10 +160,28 @@ func toActivationCommandPayload(command domaintrigger.ActivationCommand) activat
 	}
 }
 
+// SetCredentials sets the broker service-account login used when the broker requires authentication.
+func (client *Client) SetCredentials(username string, password string) {
+	client.username = username
+	client.password = password
+}
+
+// SetTLSConfig sets the TLS settings for ssl:// broker URLs (e.g. a private CA pool).
+func (client *Client) SetTLSConfig(config *tls.Config) {
+	client.tlsConfig = config
+}
+
 func (client *Client) Run(runContext context.Context) error {
 	options := paho.NewClientOptions()
 	options.AddBroker(client.brokerURL)
 	options.SetClientID(fmt.Sprintf("agronode-backend-%d", time.Now().UnixNano()))
+	if client.username != "" {
+		options.SetUsername(client.username)
+		options.SetPassword(client.password)
+	}
+	if client.tlsConfig != nil {
+		options.SetTLSConfig(client.tlsConfig)
+	}
 	options.SetAutoReconnect(true)
 	options.SetConnectRetry(true)
 	options.SetConnectRetryInterval(2 * time.Second)
@@ -140,6 +197,11 @@ func (client *Client) Run(runContext context.Context) error {
 		}
 
 		client.logger.Info("mqtt subscribed", "topic", client.topic)
+	}
+
+	// Called before every reconnect attempt, so always before paho completes the tokens of unacknowledged publishes.
+	options.OnReconnecting = func(paho.Client, *paho.ClientOptions) {
+		client.reconnects.Add(1)
 	}
 
 	options.OnConnectionLost = func(_ paho.Client, err error) {
@@ -179,9 +241,9 @@ func (client *Client) SetDefaultOrganizationID(organizationID uint) {
 func (client *Client) registerDevice(ctx context.Context, deviceID, firmwareVersion string, metadata models.DeviceMetadata, tags []string) error {
 	scopedContext := tenancy.WithOrganizationID(ctx, client.defaultOrganizationID)
 
-	_, err := client.registrar.RegisterDevice(scopedContext, deviceID, "publisher", firmwareVersion, metadata, "", "", tags)
+	_, err := client.registrar.RegisterDevice(scopedContext, deviceID, "", "publisher", firmwareVersion, metadata, "", "", tags)
 	if client.defaultOrganizationID != 0 && errors.Is(err, repositories.ErrDeviceNotFound) {
-		_, err = client.registrar.RegisterDevice(ctx, deviceID, "publisher", firmwareVersion, metadata, "", "", tags)
+		_, err = client.registrar.RegisterDevice(ctx, deviceID, "", "publisher", firmwareVersion, metadata, "", "", tags)
 	}
 
 	return err

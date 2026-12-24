@@ -29,7 +29,7 @@ services:
     volumes:
       - traefik-acme:/acme
 
-  # The broker accepts anonymous clients, so it must stay on a trusted interface.
+  # Without docker-compose.secure.yml the broker accepts anonymous clients, so it must stay on a trusted interface.
   vernemq:
     <<: *logging
     ports: !override

@@ -5,6 +5,8 @@ import "time"
 const (
 	IrrigationExecutionStatusSucceeded = "succeeded"
 	IrrigationExecutionStatusFailed    = "failed"
+	// Unknown: sent but not acknowledged by the broker, so the device may or may not have acted on it.
+	IrrigationExecutionStatusUnknown = "unknown"
 )
 
 type IrrigationExecution struct {
