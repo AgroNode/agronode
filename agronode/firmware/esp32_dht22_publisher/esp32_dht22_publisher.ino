@@ -6,6 +6,7 @@
 #include <DHT.h>
 #include <time.h>
 #include <esp_timer.h>
+#include <driver/gpio.h>
 
 // Per-device secrets (WiFi, hosts, CA certificate, one-time provisioning token).
 // Copy secrets.example.h to secrets.h; secrets.h is git-ignored and must never be committed.
@@ -58,6 +59,9 @@ unsigned long mqttNextAttemptMs = 0;
 unsigned long mqttBackoffMs = MQTT_BACKOFF_MIN_MS;
 unsigned long lastPublishMs = 0;
 esp_timer_handle_t activationOffTimer = nullptr;
+// Guards the activation pin and its deadline, which loop() and the timer task both change.
+portMUX_TYPE activationMux = portMUX_INITIALIZER_UNLOCKED;
+int64_t activationDeadlineUs = 0;  // 0 = no activation running
 bool telemetryPublishingEnabled = true;
 bool temperaturePublishingEnabled = true;
 bool humidityPublishingEnabled = true;
@@ -71,6 +75,7 @@ size_t serialLineLen = 0;
 
 void handleActivationPayload(const String& payload);
 void onMqttMessage(char* topic, byte* payload, unsigned int length);
+void pollSerialCommands();
 bool payloadHasDeviceId(const String& payload, const char* expectedDeviceId);
 bool payloadHasBooleanField(const String& payload, const char* fieldName, bool expectedValue);
 bool payloadHasStringField(const String& payload, const char* fieldName, const char* expectedValue);
@@ -133,6 +138,7 @@ bool loadCredentials() {
   return true;
 }
 
+// Blocks until WiFi is up. Serial commands keep working, so a board without WiFi can still be recovered.
 void ensureWiFiConnected() {
   if (WiFi.status() == WL_CONNECTED) {
     return;
@@ -142,9 +148,14 @@ void ensureWiFiConnected() {
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   Serial.print("Connecting WiFi");
+  unsigned long lastDotMs = millis();
   while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
+    pollSerialCommands();
+    delay(50);
+    if (millis() - lastDotMs >= 500) {
+      lastDotMs = millis();
+      Serial.print(".");
+    }
   }
 
   Serial.println();
@@ -312,9 +323,52 @@ void pollSerialCommands() {
 }
 
 // Runs in the timer task, so the output also switches off while loop() is blocked in a WiFi, TLS or MQTT call.
+// esp_timer_stop() does not wait for a callback that already started, so an old one may arrive during a new
+// activation; the deadline check makes it do nothing then.
 void onActivationTimeout(void*) {
-  digitalWrite(ACTIVATION_PIN, LOW);
-  Serial.println("ACTIVATION AUTO-OFF");
+  bool expired = false;
+  portENTER_CRITICAL(&activationMux);
+  if (activationDeadlineUs != 0 && esp_timer_get_time() >= activationDeadlineUs) {
+    activationDeadlineUs = 0;
+    gpio_set_level((gpio_num_t)ACTIVATION_PIN, 0);
+    expired = true;
+  }
+  portEXIT_CRITICAL(&activationMux);
+
+  if (expired) {
+    Serial.println("ACTIVATION AUTO-OFF");
+  }
+}
+
+// Returns false, with the output off, when the auto-off timer cannot be started.
+bool startActivation() {
+  if (activationOffTimer == nullptr) {
+    return false;
+  }
+  const uint64_t durationUs = (uint64_t)ACTIVATION_SIGNAL_DURATION_MS * 1000ULL;
+
+  esp_timer_stop(activationOffTimer);  // Fails harmlessly when no activation is running.
+  portENTER_CRITICAL(&activationMux);
+  activationDeadlineUs = esp_timer_get_time() + (int64_t)durationUs;
+  gpio_set_level((gpio_num_t)ACTIVATION_PIN, 1);
+  portEXIT_CRITICAL(&activationMux);
+
+  // Started after the deadline was taken, so the timer never fires before it.
+  if (esp_timer_start_once(activationOffTimer, durationUs) != ESP_OK) {
+    stopActivation();
+    return false;
+  }
+  return true;
+}
+
+void stopActivation() {
+  if (activationOffTimer != nullptr) {
+    esp_timer_stop(activationOffTimer);
+  }
+  portENTER_CRITICAL(&activationMux);
+  activationDeadlineUs = 0;
+  gpio_set_level((gpio_num_t)ACTIVATION_PIN, 0);
+  portEXIT_CRITICAL(&activationMux);
 }
 
 void setup() {
@@ -340,6 +394,17 @@ void setup() {
 
   prefs.begin("agronode", false);
 
+  // Checked before the network: a board that needs an operator must reach recovery mode without WiFi too.
+  uint8_t state = prefs.getUChar("state", PROV_NONE);
+  if (state == PROV_DONE && !loadCredentials()) {
+    enterRecovery("stored credentials are missing or corrupted; not registering again");
+  } else if (state == PROV_REGISTERING) {
+    enterRecovery("a previous registration or credential update did not complete; not registering again");
+  }
+  if (deviceMode == MODE_RECOVERY) {
+    return;  // loop() serves the serial commands; PROVISION restarts the board.
+  }
+
   ensureWiFiConnected();
   syncClock();
 
@@ -349,14 +414,7 @@ void setup() {
   mqttClient.setCallback(onMqttMessage);
   mqttClient.setBufferSize(512);
 
-  uint8_t state = prefs.getUChar("state", PROV_NONE);
-  if (state == PROV_DONE) {
-    if (!loadCredentials()) {
-      enterRecovery("stored credentials are missing or corrupted; not registering again");
-    }
-  } else if (state == PROV_REGISTERING) {
-    enterRecovery("a previous registration or credential update did not complete; not registering again");
-  } else {
+  if (state != PROV_DONE) {
     registerWithBackend();
   }
 
@@ -375,8 +433,7 @@ bool ensureMqttConnected() {
     return true;
   }
 
-  unsigned long nowMs = millis();
-  if ((long)(nowMs - mqttNextAttemptMs) < 0) {
+  if ((long)(millis() - mqttNextAttemptMs) < 0) {
     return false;
   }
 
@@ -405,7 +462,8 @@ bool ensureMqttConnected() {
   } else {
     mqttBackoffMs = min(mqttBackoffMs * 2, MQTT_BACKOFF_MAX_MS);
   }
-  mqttNextAttemptMs = nowMs + mqttBackoffMs + (unsigned long)(esp_random() % 1000);
+  // Counted from now: the attempt itself may have blocked for longer than the backoff.
+  mqttNextAttemptMs = millis() + mqttBackoffMs + (unsigned long)(esp_random() % 1000);
   return false;
 }
 
@@ -505,15 +563,8 @@ void handleActivationPayload(const String& payload) {
 
   bool activated = payloadHasBooleanField(payload, "activated", true);
   if (activated) {
-    if (activationOffTimer == nullptr) {
-      Serial.println("Activation refused: no auto-off timer");
-      return;
-    }
-    esp_timer_stop(activationOffTimer);  // Fails harmlessly when no activation is running.
-    digitalWrite(ACTIVATION_PIN, HIGH);
-    if (esp_timer_start_once(activationOffTimer, (uint64_t)ACTIVATION_SIGNAL_DURATION_MS * 1000ULL) != ESP_OK) {
-      digitalWrite(ACTIVATION_PIN, LOW);
-      Serial.println("Activation refused: auto-off timer did not start");
+    if (!startActivation()) {
+      Serial.println("Activation refused: auto-off timer unavailable");
       return;
     }
 
@@ -525,10 +576,7 @@ void handleActivationPayload(const String& payload) {
   }
 
   if (payloadHasBooleanField(payload, "activated", false)) {
-    if (activationOffTimer != nullptr) {
-      esp_timer_stop(activationOffTimer);
-    }
-    digitalWrite(ACTIVATION_PIN, LOW);
+    stopActivation();
     Serial.println("ACTIVATION OFF");
     return;
   }

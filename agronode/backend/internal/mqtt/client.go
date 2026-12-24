@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"agronode/backend/internal/application/ports/inbound"
@@ -26,6 +25,9 @@ import (
 
 // publishTimeout bounds the wait for a broker acknowledgement; it is shorter than the frontend's request timeout.
 const publishTimeout = 5 * time.Second
+
+// confirmationTimeout bounds the further wait for a late acknowledgement.
+const confirmationTimeout = 2 * time.Minute
 
 type DeviceMeta struct {
 	Firmware string `json:"fw"`
@@ -72,7 +74,10 @@ type Client struct {
 	defaultOrganizationID   uint
 	client                  paho.Client
 	publishTimeout          time.Duration
-	reconnects              atomic.Uint64
+	confirmationTimeout     time.Duration
+	publishes               publishTracker
+	stopped                 chan struct{}
+	stopOnce                sync.Once
 	registrationGroup       singleflight.Group
 	registrationMu          sync.RWMutex
 	registrationCache       map[string]time.Time
@@ -87,6 +92,8 @@ func NewClient(brokerURL, topic, activationTopicTemplate string, logger *slog.Lo
 		logger:                  logger,
 		consumer:                consumer,
 		publishTimeout:          publishTimeout,
+		confirmationTimeout:     confirmationTimeout,
+		stopped:                 make(chan struct{}),
 		registrationCache:       make(map[string]time.Time),
 		registrationCacheTTL:    5 * time.Minute,
 	}
@@ -108,18 +115,24 @@ func (client *Client) PublishActivationCommand(_ context.Context, command domain
 		return fmt.Errorf("marshal activation command: %w", err)
 	}
 
-	reconnectsBefore := client.reconnects.Load()
-	token := client.client.Publish(topic, 1, false, payloadBytes)
-	if !token.WaitTimeout(client.publishTimeout) {
+	// Publish itself can block on a full outbound queue, so it shares the deadline with the acknowledgement.
+	deadline := time.Now().Add(client.publishTimeout)
+	pending := client.publishes.track(func() paho.Token {
+		return client.client.Publish(topic, 1, false, payloadBytes)
+	})
+	if !client.waitForToken(pending.token, time.Until(deadline)) {
 		return &outbound.UnconfirmedActivationError{
 			Cause: fmt.Errorf("publish activation command: no broker acknowledgement within %s", client.publishTimeout),
 			AwaitConfirmation: func() error {
-				<-token.Done()
-				return client.publishOutcome(token, reconnectsBefore)
+				if !client.waitForToken(pending.token, client.confirmationTimeout) {
+					client.publishes.forget(pending)
+					return errors.New("gave up waiting for the broker acknowledgement")
+				}
+				return client.publishes.outcome(pending)
 			},
 		}
 	}
-	if err := client.publishOutcome(token, reconnectsBefore); err != nil {
+	if err := client.publishes.outcome(pending); err != nil {
 		err = fmt.Errorf("publish activation command: %w", err)
 		if errors.Is(err, paho.ErrNotConnected) {
 			return err
@@ -134,17 +147,17 @@ func (client *Client) PublishActivationCommand(_ context.Context, command domain
 	return nil
 }
 
-// publishOutcome returns nil only when the broker acknowledged the publish behind a completed token.
-// After a reconnect paho sends the message again under a new token and completes the old one without an error,
-// so a token that lived through a reconnect proves nothing.
-func (client *Client) publishOutcome(token paho.Token, reconnectsBefore uint64) error {
-	if err := token.Error(); err != nil {
-		return err
+// waitForToken reports whether the token completed before the timeout and before the client stopped.
+func (client *Client) waitForToken(token paho.Token, timeout time.Duration) bool {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case <-token.Done():
+	case <-timer.C:
+	case <-client.stopped:
 	}
-	if client.reconnects.Load() != reconnectsBefore {
-		return errors.New("connection lost before the broker acknowledgement")
-	}
-	return nil
+	return tokenCompleted(token)
 }
 
 func toActivationCommandPayload(command domaintrigger.ActivationCommand) activationCommandPayload {
@@ -172,6 +185,8 @@ func (client *Client) SetTLSConfig(config *tls.Config) {
 }
 
 func (client *Client) Run(runContext context.Context) error {
+	defer client.stopOnce.Do(func() { close(client.stopped) })
+
 	options := paho.NewClientOptions()
 	options.AddBroker(client.brokerURL)
 	options.SetClientID(fmt.Sprintf("agronode-backend-%d", time.Now().UnixNano()))
@@ -182,6 +197,8 @@ func (client *Client) Run(runContext context.Context) error {
 	if client.tlsConfig != nil {
 		options.SetTLSConfig(client.tlsConfig)
 	}
+	// Limits how long Publish can block; paho's default is 30 seconds.
+	options.SetWriteTimeout(client.publishTimeout)
 	options.SetAutoReconnect(true)
 	options.SetConnectRetry(true)
 	options.SetConnectRetryInterval(2 * time.Second)
@@ -199,9 +216,8 @@ func (client *Client) Run(runContext context.Context) error {
 		client.logger.Info("mqtt subscribed", "topic", client.topic)
 	}
 
-	// Called before every reconnect attempt, so always before paho completes the tokens of unacknowledged publishes.
 	options.OnReconnecting = func(paho.Client, *paho.ClientOptions) {
-		client.reconnects.Add(1)
+		client.publishes.connectionLost()
 	}
 
 	options.OnConnectionLost = func(_ paho.Client, err error) {

@@ -132,7 +132,7 @@ Do the same to move a device from the old firmware and keep its id and history. 
 
 ### Serial commands
 
-They work at any time once the board has finished starting.
+They also work while the board waits for WiFi and in recovery mode. During registration or a connection attempt the board may answer a few seconds later.
 
 | Command | Effect |
 |---|---|
