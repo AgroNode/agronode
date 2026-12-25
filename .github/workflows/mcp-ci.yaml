@@ -37,4 +37,4 @@ jobs:
       - name: Validate production compose file
         run: |
           sed 's/=$/=ci-placeholder/' .env.production.example > /tmp/ci.env
-          docker compose --env-file /tmp/ci.env -f docker-compose.yml -f docker-compose.prod.yml config --quiet
+          docker compose --env-file /tmp/ci.env -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.secure.yml config --quiet

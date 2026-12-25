@@ -54,9 +54,39 @@ Passwords in `.env` apply only to new volumes and accounts. For an existing inst
 
 A new `SESSION_SECRET` signs everyone out.
 
+## Backups
+
+`infra/backup/backup.sh` dumps both databases from the running stack and deletes dumps older than 14 days. Run it from cron as a user that can use Docker:
+
+```cron
+15 2 * * * BACKUP_DIR=/var/backups/agronode /opt/agronode/agronode/infra/backup/backup.sh >> /var/log/agronode-backup.log 2>&1
+```
+
+The dumps stay on the server, so copy them to another machine. Also keep `.env` and `infra/vernemq/certs/` somewhere safe: they are not in the dumps.
+
+To restore into an empty installation, start only the databases, load the dumps, then start the rest:
+
+```bash
+docker compose up -d --wait postgres timescaledb
+
+docker compose exec -T postgres sh -c \
+  'pg_restore --exit-on-error --clean --if-exists -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < postgres-<time>.dump
+
+ts() { docker compose exec -T timescaledb sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' sh "$1"; }
+ts 'CREATE EXTENSION IF NOT EXISTS timescaledb'
+ts 'SELECT timescaledb_pre_restore()'
+docker compose exec -T timescaledb sh -c \
+  'pg_restore --exit-on-error -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < timescaledb-<time>.dump
+ts 'SELECT timescaledb_post_restore()'
+
+docker compose up -d
+```
+
+Use the same TimescaleDB image version for the restore as for the dump.
+
 ## Before exposing to the internet
 
 - **Always include `docker-compose.secure.yml`.** Without it the broker is anonymous and unencrypted, and anyone who can reach `MQTT_BIND_ADDRESS:1883` can send telemetry and activation commands.
 - **Existing devices stop connecting** once the secure broker is on, until they have credentials and TLS firmware. See [DEVICE_PROVISIONING.md](DEVICE_PROVISIONING.md#existing-devices).
-- **There are no automatic backups.** Schedule `pg_dump` for both databases and copy the result off the server.
-- Alertmanager needs a real receiver in `infra/monitoring/alertmanager/alertmanager.yml`.
+- **Schedule backups** and try a restore once. See [Backups](#backups).
+- **Alerts go nowhere by default.** Alertmanager needs a real receiver in `infra/monitoring/alertmanager/alertmanager.yml`.
