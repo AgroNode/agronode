@@ -6,7 +6,7 @@ It streams sensor data from ESP32 devices through MQTT, processes and stores tel
 
 ## Architecture
 
-ESP32 -> Mosquitto MQTT -> Go Backend -> PostgreSQL -> React Frontend
+ESP32 -> VerneMQ (MQTT) -> Go Backend -> PostgreSQL -> React Frontend
 
 ## Repository Layout
 
