@@ -16,6 +16,7 @@ import (
 
 type TriggerService interface {
 	SetSensorTrigger(context context.Context, deviceID, sensorID string, trigger models.SensorTrigger) error
+	SetFuzzyConfig(context context.Context, deviceID, sensorID string, config json.RawMessage, newTriggerTarget string) (models.SensorTrigger, error)
 	GetSensorTrigger(context context.Context, deviceID, sensorID string) (models.SensorTrigger, error)
 	ListSensorTriggers(context context.Context, deviceID string) (map[string]models.SensorTrigger, error)
 	DeleteSensorTrigger(context context.Context, deviceID, sensorID string) error
@@ -31,6 +32,12 @@ type sensorTriggerRequest struct {
 	Max            *float64        `json:"max"`
 	TargetDeviceID string          `json:"targetDeviceId"`
 	FuzzyConfig    json.RawMessage `json:"fuzzyConfig,omitempty"`
+}
+
+type fuzzyConfigRequest struct {
+	FuzzyConfig json.RawMessage `json:"fuzzyConfig"`
+	// NewTriggerTarget applies only when the sensor has no trigger yet.
+	NewTriggerTarget string `json:"newTriggerTarget"`
 }
 
 type sensorTriggerResponse struct {
@@ -61,6 +68,7 @@ func RegisterTriggerRoutes(api *gin.RouterGroup, logger *slog.Logger, service Tr
 
 	api.GET("/triggers/:deviceId", handler.listDeviceTriggers)
 	api.PUT("/triggers/:deviceId/:sensorId", handler.setSensorTrigger)
+	api.PUT("/triggers/:deviceId/:sensorId/fuzzy", handler.setFuzzyConfig)
 	api.GET("/triggers/:deviceId/:sensorId", handler.getSensorTrigger)
 	api.DELETE("/triggers/:deviceId/:sensorId", handler.deleteSensorTrigger)
 	// Evaluate fuzzy trigger without performing activations - safe preview endpoint for UI
@@ -312,23 +320,7 @@ func (handler *triggerHandler) setSensorTrigger(context *gin.Context) {
 	}
 
 	if err := handler.service.SetSensorTrigger(requestContext, deviceID, sensorID, trigger); err != nil {
-		if errors.Is(err, repositories.ErrNotFound) || errors.Is(err, repositories.ErrDeviceNotFound) {
-			context.JSON(http.StatusNotFound, gin.H{"error": "device not found in organization"})
-			return
-		}
-
-		if errors.Is(err, services.ErrValidation) {
-			if handler.logger != nil {
-				handler.logger.Warn("set sensor trigger validation failed", "deviceId", deviceID, "sensorId", sensorID, "error", err)
-			}
-			context.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-
-		if handler.logger != nil {
-			handler.logger.Error("set sensor trigger failed", "deviceId", deviceID, "sensorId", sensorID, "error", err)
-		}
-		context.JSON(http.StatusInternalServerError, gin.H{"error": "failed to set trigger"})
+		handler.respondSetTriggerError(context, deviceID, sensorID, err)
 		return
 	}
 
@@ -347,6 +339,65 @@ func (handler *triggerHandler) setSensorTrigger(context *gin.Context) {
 		Min:            trigger.Min,
 		Max:            trigger.Max,
 		TargetDeviceID: trigger.TargetDeviceID,
+	})
+}
+
+func (handler *triggerHandler) respondSetTriggerError(context *gin.Context, deviceID, sensorID string, err error) {
+	if errors.Is(err, repositories.ErrNotFound) || errors.Is(err, repositories.ErrDeviceNotFound) {
+		context.JSON(http.StatusNotFound, gin.H{"error": "device not found in organization"})
+		return
+	}
+
+	if errors.Is(err, services.ErrValidation) {
+		if handler.logger != nil {
+			handler.logger.Warn("set sensor trigger validation failed", "deviceId", deviceID, "sensorId", sensorID, "error", err)
+		}
+		context.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	if handler.logger != nil {
+		handler.logger.Error("set sensor trigger failed", "deviceId", deviceID, "sensorId", sensorID, "error", err)
+	}
+	context.JSON(http.StatusInternalServerError, gin.H{"error": "failed to set trigger"})
+}
+
+// setFuzzyConfig stores fuzzy rules without touching the limits and the target of an existing trigger.
+func (handler *triggerHandler) setFuzzyConfig(context *gin.Context) {
+	deviceID := context.Param("deviceId")
+	sensorID := context.Param("sensorId")
+	requestContext, err := requestContextWithOrganizationScope(context)
+	if err != nil {
+		if handler.logger != nil {
+			handler.logger.Warn("set fuzzy config rejected", "deviceId", deviceID, "sensorId", sensorID, "error", err)
+		}
+		context.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	var request fuzzyConfigRequest
+	if err := context.ShouldBindJSON(&request); err != nil {
+		if handler.logger != nil {
+			handler.logger.Warn("set fuzzy config invalid request", "deviceId", deviceID, "sensorId", sensorID, "error", err)
+		}
+		context.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+
+	trigger, err := handler.service.SetFuzzyConfig(requestContext, deviceID, sensorID, request.FuzzyConfig, request.NewTriggerTarget)
+	if err != nil {
+		handler.respondSetTriggerError(context, deviceID, sensorID, err)
+		return
+	}
+
+	context.JSON(http.StatusOK, sensorTriggerResponse{
+		DeviceID:       deviceID,
+		Sensor:         sensorID,
+		SensorID:       sensorID,
+		Min:            trigger.Min,
+		Max:            trigger.Max,
+		TargetDeviceID: trigger.TargetDeviceID,
+		FuzzyConfig:    trigger.FuzzyConfig,
 	})
 }
 
@@ -395,5 +446,6 @@ func (handler *triggerHandler) getSensorTrigger(context *gin.Context) {
 		Min:            trigger.Min,
 		Max:            trigger.Max,
 		TargetDeviceID: trigger.TargetDeviceID,
+		FuzzyConfig:    trigger.FuzzyConfig,
 	})
 }

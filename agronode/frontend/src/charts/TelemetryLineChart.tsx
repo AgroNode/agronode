@@ -1,428 +1,292 @@
-import {
-  Area,
-  Brush,
-  ReferenceArea,
-  ReferenceLine,
-  CartesianGrid,
-  ComposedChart,
-  Line,
-    ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
+import { useId, useMemo, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { Area, ComposedChart, Line, ReferenceArea, ReferenceLine, ResponsiveContainer, XAxis, YAxis } from 'recharts'
 
+import { formatNumber, formatSensorOption, getSensorUnit, withUnit } from '../features/sensors/format'
+import { limitState } from '../features/sensors/limits'
+import { groupSamples } from '../features/telemetry/readings'
 import { useI18n } from '../i18n'
 import type { TelemetryAggregate, TelemetryReading, TriggerExecutionEvent, TriggerListItem } from '../types/telemetry'
+import { detectGaps, keyTarget, nearestPoint, timeSpan, type ChartPoint } from './chartData'
 
-type TelemetryLineChartProps = {
+type Props = {
   data: TelemetryReading[]
-  selectedSensors: string[]
-  statsData?: TelemetryReading[]
-  mode?: 'live' | 'history'
-  aggregate?: TelemetryAggregate | null
-  triggers?: TriggerListItem[]
-  triggerEvents?: TriggerExecutionEvent[]
-  deviceId?: string
+  statsData: TelemetryReading[]
+  isHistory: boolean
+  aggregate: TelemetryAggregate | null
+  triggers: Record<string, TriggerListItem>
+  triggerEvents: TriggerExecutionEvent[]
+  /** Latest values; a sensor without one shows the last value of the period. */
+  currentValues: Record<string, { value: number }>
+  sensors: string[]
+  isLoading: boolean
 }
 
-type ChartPoint = {
-  time: number
-  value: number
-}
+const DAY_MS = 24 * 60 * 60 * 1000
+const MIN_ZOOM = 0.08
+const HEIGHT = 132
 
-type GapRange = { from: number; to: number }
-
-type GapResult<T extends { time: number }> = {
-  points: (T | { time: number; value: null; range: null })[]
-  gaps: GapRange[]
-}
-
-// A gap is a pause much longer than the typical sampling interval (device offline).
-function detectGaps<T extends { time: number }>(points: T[]): GapResult<T> {
-  if (points.length < 3) {
-    return { points, gaps: [] }
-  }
-
-  const deltas = points.slice(1).map((point, i) => point.time - points[i].time).sort((a, b) => a - b)
-  const median = deltas[Math.floor(deltas.length / 2)]
-  const threshold = Math.max(median * 2.5, 2 * 60 * 1000)
-
-  const result: GapResult<T> = { points: [], gaps: [] }
-  points.forEach((point, i) => {
-    if (i > 0 && point.time - points[i - 1].time > threshold) {
-      result.gaps.push({ from: points[i - 1].time, to: point.time })
-      result.points.push({ time: points[i - 1].time + 1, value: null, range: null })
-    }
-    result.points.push(point)
-  })
-
-  return result
+function formatAxisTime(time: number, spanMs: number, locale: string): string {
+  const date = new Date(time)
+  const clock = { hour: '2-digit', minute: '2-digit' } as const
+  const day = { day: '2-digit', month: '2-digit' } as const
+  if (spanMs <= DAY_MS) return date.toLocaleTimeString(locale, clock)
+  if (spanMs <= 7 * DAY_MS) return date.toLocaleString(locale, { ...day, ...clock })
+  if (spanMs <= 400 * DAY_MS) return date.toLocaleDateString(locale, day)
+  return date.toLocaleDateString(locale, { month: '2-digit', year: 'numeric' })
 }
 
 function formatDuration(ms: number): string {
   const minutes = Math.round(ms / 60000)
-  if (minutes < 60) return minutes + ' min'
+  if (minutes < 60) return `${minutes} min`
   const hours = Math.floor(minutes / 60)
-  if (hours < 48) return hours + ' h ' + (minutes % 60) + ' min'
-  return Math.round(hours / 24) + ' d'
+  if (hours < 48) return `${hours} h ${minutes % 60} min`
+  return `${Math.round(hours / 24)} d`
 }
 
-type SensorStats = {
-  min: number
-  max: number
-  avg: number
-}
-
-const DAY_MS = 24 * 60 * 60 * 1000
-
-function formatAxisTime(ts: number, spanMs: number, locale: string): string {
-  const date = new Date(ts)
-  if (spanMs <= DAY_MS) {
-    return date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
-  }
-  if (spanMs <= 7 * DAY_MS) {
-    return date.toLocaleString(locale, {
-      day: '2-digit',
-      month: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-  }
-  if (spanMs <= 400 * DAY_MS) {
-    return date.toLocaleDateString(locale, { day: '2-digit', month: '2-digit' })
-  }
-  return date.toLocaleDateString(locale, { month: '2-digit', year: 'numeric' })
-}
-
-function formatTooltipTime(ts: number, locale: string): string {
-  return new Date(ts).toLocaleString(locale, {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  })
-}
-
-function csvCell(value: string | number): string {
-  const text = String(value)
-  return /[",\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text
-}
-
-function downloadCsv(filename: string, rows: (string | number)[][]) {
-  const content = rows.map((row) => row.map(csvCell).join(',')).join('\n')
-  const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }))
-  const link = document.createElement('a')
-  link.href = url
-  link.download = filename
-  link.click()
-  URL.revokeObjectURL(url)
-}
-
-function computeStats(values: number[]): SensorStats | null {
-  if (values.length === 0) {
-    return null
-  }
-  let min = values[0]
-  let max = values[0]
-  let sum = 0
+function computeStats(values: number[]): { min: number; max: number; avg: number } | null {
+  if (values.length === 0) return null
+  let min = values[0], max = values[0], sum = 0
   for (const value of values) {
-    if (value < min) min = value
-    if (value > max) max = value
+    min = Math.min(min, value)
+    max = Math.max(max, value)
     sum += value
   }
   return { min, max, avg: sum / values.length }
 }
 
-const lineColors = ['#2563eb', '#16a34a', '#a855f7', '#f59e0b', '#ef4444', '#0ea5e9']
-
-function getReadingSensorValues(reading: TelemetryReading): Record<string, number> {
-  const readingSensors = reading.sensors ?? {}
-  if (Object.keys(readingSensors).length > 0) {
-    return readingSensors
-  }
-
-  const fallback: Record<string, number> = {}
-
-  if (!reading.sensorId) {
-    if (typeof reading.temperature === 'number') {
-      fallback.temperature = reading.temperature
-    }
-    if (typeof reading.humidity === 'number') {
-      fallback.humidity = reading.humidity
-    }
-
-    return fallback
-  }
-
-  if (
-    (reading.sensorId === 'temperature' || reading.sensorId === 'dht11-temp') &&
-    typeof reading.temperature === 'number'
-  ) {
-    fallback[reading.sensorId] = reading.temperature
-  }
-
-  if (
-    (reading.sensorId === 'humidity' ||
-      reading.sensorId === 'humidity_dht11' ||
-      reading.sensorId === 'dht11-humidity') &&
-    typeof reading.humidity === 'number'
-  ) {
-    fallback[reading.sensorId] = reading.humidity
-  }
-
-  return fallback
+function useSeries({ data, statsData, isHistory, aggregate, sensors }: Props) {
+  return useMemo(() => {
+    const samples = groupSamples(data)
+    const statSamples = groupSamples(statsData)
+    return sensors.map((sensorId) => {
+      const averages: ChartPoint[] = (aggregate?.buckets ?? []).flatMap((bucket) => {
+        const stat = bucket.sensors[sensorId]
+        return stat ? [{ time: new Date(bucket.time).getTime(), value: stat.avg, range: [stat.min, stat.max] as [number, number] }] : []
+      })
+      const useAverages = isHistory && averages.length > 0
+      const summary = useAverages ? aggregate?.summary[sensorId] : undefined
+      return {
+        sensorId,
+        ...detectGaps(useAverages ? averages : (samples[sensorId] ?? [])),
+        stats: summary ?? computeStats((statSamples[sensorId] ?? []).map((sample) => sample.value)),
+        lastValue: statSamples[sensorId]?.at(-1)?.value,
+      }
+    })
+  }, [data, statsData, isHistory, aggregate, sensors])
 }
 
-function toSensorLabel(sensorKey: string): string {
-  if (sensorKey === 'co2') {
-    return 'CO₂'
-  }
-
-  if (sensorKey === 'dht11-temp') {
-    return 'DHT11 Temp'
-  }
-
-  if (sensorKey === 'dht11-humidity' || sensorKey === 'humidity_dht11') {
-    return 'DHT11 Humidity'
-  }
-
-  if (sensorKey === 'signal_strength') {
-    return 'Signal Strength'
-  }
-
-  return sensorKey
-    .split('_')
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(' ')
-}
-
-export function TelemetryLineChart({
-  data,
-  selectedSensors,
-  statsData,
-  mode = 'live',
-  aggregate = null,
-  triggers = [],
-  triggerEvents = [],
-  deviceId = 'device',
-}: TelemetryLineChartProps) {
+export function TelemetryLineChart(props: Props) {
+  const { isHistory, triggers, triggerEvents, currentValues, sensors, isLoading } = props
   const { t, locale } = useI18n()
-  const sourceForStats = statsData ?? data
-  const times = data
-    .map((reading) => new Date(reading.createdAt).getTime())
-    .filter((time) => !Number.isNaN(time))
-  const minTime = times.length ? Math.min(...times) : 0
-  const maxTime = times.length ? Math.max(...times) : 0
-  const aggTimes = (aggregate?.buckets ?? []).map((bucket) => new Date(bucket.time).getTime())
-  const spanMs =
-    aggTimes.length > 1 ? Math.max(...aggTimes) - Math.min(...aggTimes) : maxTime - minTime
+  const [zoom, setZoom] = useState<[number, number]>([0, 1])
+  /** Time under the cursor, moved by the pointer or the keyboard. */
+  const [inspected, setInspected] = useState<number | null>(null)
+  const series = useSeries(props)
 
-  const pointsBySensor = selectedSensors.reduce<Record<string, ChartPoint[]>>(
-    (result, sensorKey) => {
-      result[sensorKey] = [...data]
-        .reverse()
-        .filter((reading) => !Number.isNaN(new Date(reading.createdAt).getTime()))
-        .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
-        .flatMap((reading) => {
-          const sensorValues = getReadingSensorValues(reading)
-          const value = sensorValues[sensorKey]
-
-          if (value === undefined) {
-            return []
-          }
-
-          return [
-            {
-              time: new Date(reading.createdAt).getTime(),
-              value,
-            },
-          ]
-        })
-
-      return result
-    },
-    {},
-  )
-
-  const exportCsv = () => {
-    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
-    if (mode === 'history' && aggregate && aggregate.buckets.length > 0) {
-      const rows: (string | number)[][] = [['time', 'sensor', 'min', 'max', 'avg', 'count']]
-      for (const bucket of aggregate.buckets) {
-        for (const sensorKey of selectedSensors) {
-          const stat = bucket.sensors[sensorKey]
-          if (stat) {
-            rows.push([bucket.time, sensorKey, stat.min, stat.max, stat.avg, stat.count])
-          }
-        }
-      }
-      downloadCsv(deviceId + '-aggregate-' + stamp + '.csv', rows)
-      return
-    }
-
-    const rows: (string | number)[][] = [['time', 'sensor', 'value']]
-    for (const sensorKey of selectedSensors) {
-      for (const point of pointsBySensor[sensorKey] ?? []) {
-        rows.push([new Date(point.time).toISOString(), sensorKey, point.value])
-      }
-    }
-    downloadCsv(deviceId + '-telemetry-' + stamp + '.csv', rows)
+  const span = timeSpan(series.map(({ points }) => points))
+  if (!span) {
+    return <p role="status" className="empty">{isLoading ? t('overview.loading') : t('chart.noData')}</p>
   }
+
+  const [start, end] = span
+  const from = start + (end - start) * zoom[0]
+  const to = start + (end - start) * zoom[1]
+  const isZoomed = zoom[0] > 0 || zoom[1] < 1
+  const hoverTime = inspected !== null && inspected >= from && inspected <= to ? inspected : null
+  const hover = hoverTime === null ? null : (hoverTime - from) / (to - from)
+
+  const handleMove = (event: PointerEvent<HTMLDivElement>) => {
+    const box = event.currentTarget.getBoundingClientRect()
+    setInspected(from + (to - from) * Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)))
+  }
+
+  const describe = (point: ChartPoint | null | undefined, time: number, sensorId: string) => ({
+    time: new Date(point?.time ?? time).toLocaleString(locale, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }),
+    value: point?.value == null ? t('device.offline') : withUnit(point.value, sensorId),
+  })
 
   return (
-    <div className="chart-panel">
-      <h2 className="chart-title">
-        {mode === 'history' ? t('chart.history') : t('chart.live')}
-      </h2>
-      {selectedSensors.length > 0 && (
-        <button type="button" className="chart-export-button" onClick={exportCsv}>
-          {t('chart.export')}
-        </button>
-      )}
-      {selectedSensors.length === 0 ? (
-        <p className="dashboard-message">{t('chart.noSensors')}</p>
-      ) : (
-        <div className="chart-grid">
-          {selectedSensors.map((sensorKey, index) => {
-            const bandPoints = (aggregate?.buckets ?? []).flatMap((bucket) => {
-              const stat = bucket.sensors[sensorKey]
-              return stat
-                ? [{ time: new Date(bucket.time).getTime(), value: stat.avg, range: [stat.min, stat.max] as [number, number] }]
-                : []
-            })
-            const useBand = mode === 'history' && bandPoints.length > 0
-            const trigger = triggers.find((item) => item.sensorId === sensorKey)
-            const { points: chartData, gaps } = detectGaps(
-              useBand ? bandPoints : (pointsBySensor[sensorKey] ?? []),
-            )
-            const sensorEvents = triggerEvents
-              .map((event) => ({ event, time: new Date(event.triggeredAt).getTime() }))
-              .filter(
-                ({ event, time }) =>
-                  event.sensorId === sensorKey &&
-                  time >= (chartData[0]?.time ?? Infinity) &&
-                  time <= (chartData[chartData.length - 1]?.time ?? -Infinity),
-              )
-            const summaryStats = aggregate?.summary[sensorKey]
-            const stats = useBand && summaryStats ? summaryStats : computeStats(
-              sourceForStats.flatMap((reading) => {
-                const value = getReadingSensorValues(reading)[sensorKey]
-                return value === undefined ? [] : [value]
-              }),
-            )
+    <div className="charts">
+      {series.map(({ sensorId, points, gaps, stats, lastValue }) => {
+        const trigger = triggers[sensorId]
+        const value = currentValues[sensorId]?.value ?? lastValue
+        const alarm = value !== undefined && limitState(value, trigger) !== 'ok'
+        const point = hoverTime === null ? null : nearestPoint(points, gaps, hoverTime)
+        const shown = hoverTime === null ? null : describe(point, hoverTime, sensorId)
+        const measured = points.filter((item) => item.value !== null && item.time >= from && item.time <= to)
+        const nearest = hoverTime === null ? null : nearestPoint(measured, [], hoverTime)
+        const index = nearest ? measured.indexOf(nearest) : measured.length - 1
+        const spoken = shown ?? (measured.length > 0 ? describe(measured[index], to, sensorId) : null)
+        const handleKey = (event: KeyboardEvent<HTMLDivElement>) => {
+          const next = keyTarget(event.key, index, measured.length)
+          if (next === null) return
+          event.preventDefault()
+          setInspected(measured[next].time)
+        }
+        return (
+          <section key={sensorId} className="chart">
+            <div className="chart-summary">
+              <h2>{formatSensorOption(sensorId, sensors)}</h2>
+              <p className={alarm ? 'value value-alarm' : 'value'}>
+                {value === undefined ? '–' : formatNumber(value)}<span className="unit">{getSensorUnit(sensorId)}</span>
+              </p>
+              <p className="chart-stats">
+                {stats
+                  ? t('chart.stats', { min: stats.min.toFixed(1), max: stats.max.toFixed(1), avg: stats.avg.toFixed(1) })
+                  : t('chart.noData')}
+              </p>
+            </div>
+            <div className="chart-plot">
+              <Plot
+                points={points}
+                gaps={isHistory ? gaps : []}
+                trigger={trigger}
+                events={triggerEvents.filter((event) => event.sensorId === sensorId)}
+                domain={[from, to]}
+                stats={stats}
+              />
+              <div
+                className="chart-hover"
+                // A slider lets the keyboard and screen readers go through the readings.
+                role="slider"
+                tabIndex={0}
+                aria-label={t('chart.aria', { sensor: formatSensorOption(sensorId, sensors) })}
+                aria-valuemin={0}
+                aria-valuemax={Math.max(0, measured.length - 1)}
+                aria-valuenow={Math.max(0, index)}
+                aria-valuetext={spoken ? `${spoken.time}, ${spoken.value}` : t('chart.noData')}
+                onPointerMove={handleMove}
+                onPointerDown={handleMove}
+                onPointerLeave={() => setInspected(null)}
+                onFocus={(event) => {
+                  if (event.currentTarget.matches(':focus-visible') && measured.length > 0) setInspected(measured[measured.length - 1].time)
+                }}
+                onBlur={() => setInspected(null)}
+                onKeyDown={handleKey}
+              >
+                {hover !== null && shown && (
+                  <>
+                    <span className="chart-cursor" style={{ left: `${hover * 100}%` }} />
+                    <span className={hover > 0.6 ? 'chart-tip chart-tip-left' : 'chart-tip'} style={{ left: `${hover * 100}%` }}>
+                      {shown.time}{'  '}{shown.value}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+          </section>
+        )
+      })}
 
-            return (
-            <section key={sensorKey} className="chart-card">
-              <h3 className="chart-card-title">{toSensorLabel(sensorKey)}</h3>
-              {stats && (
-                <div className="chart-stats">
-                  <span>{t('chart.min')}: <strong>{stats.min.toFixed(1)}</strong></span>
-                  <span>{t('chart.max')}: <strong>{stats.max.toFixed(1)}</strong></span>
-                  <span>{t('chart.avg')}: <strong>{stats.avg.toFixed(1)}</strong></span>
-                </div>
-              )}
-              <ResponsiveContainer width="100%" height={220}>
-                <ComposedChart data={chartData}>
-                  <CartesianGrid strokeDasharray="3 3" />
-                  <XAxis
-                    dataKey="time"
-                    type="number"
-                    scale="time"
-                    domain={['dataMin', 'dataMax']}
-                    tickFormatter={(ts: number) => formatAxisTime(ts, spanMs, locale)}
-                    minTickGap={40}
-                  />
-                  <YAxis domain={['auto', 'auto']} />
-                  <Tooltip
-                    labelFormatter={(ts) => formatTooltipTime(Number(ts), locale)}
-                    formatter={(value, name) => [
-                      Array.isArray(value)
-                        ? `${Number(value[0]).toFixed(2)} – ${Number(value[1]).toFixed(2)}`
-                        : typeof value === 'number'
-                          ? value.toFixed(2)
-                          : value,
-                      name === t('chart.range') ? t('chart.range') : useBand ? t('chart.avgSeries', { sensor: toSensorLabel(sensorKey) }) : toSensorLabel(sensorKey),
-                    ]}
-                  />
-                  {useBand && (
-                    <Area
-                      type="monotone"
-                      dataKey="range"
-                      stroke="none"
-                      fill={lineColors[index % lineColors.length]}
-                      fillOpacity={0.15}
-                      name={t('chart.range')}
-                      isAnimationActive={false}
-                    />
-                  )}
-                  {mode === 'history' &&
-                    gaps.map((gap) => (
-                      <ReferenceArea
-                        key={'gap-' + gap.from}
-                        x1={gap.from}
-                        x2={gap.to}
-                        fill="#9ca3af"
-                        fillOpacity={0.2}
-                        stroke="none"
-                        label={{ value: t('chart.offline', { duration: formatDuration(gap.to - gap.from) }), fontSize: 10, fill: '#6b7280', position: 'insideTop' }}
-                      />
-                    ))}
-                  {sensorEvents.map(({ event, time }) => (
-                    <ReferenceLine
-                      key={'trigger-' + event.ruleId + '-' + time}
-                      x={time}
-                      stroke={event.status === 'succeeded' ? '#f59e0b' : event.status === 'unknown' ? '#6b7280' : '#dc2626'}
-                      strokeWidth={2}
-                      label={{
-                        value: '⚡ ' + new Date(time).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }),
-                        fontSize: 10,
-                        fill: '#b45309',
-                        position: 'top',
-                      }}
-                    />
-                  ))}
-                  {typeof trigger?.min === 'number' && (
-                    <ReferenceLine
-                      y={trigger.min}
-                      stroke="#ef4444"
-                      strokeDasharray="6 4"
-                      label={{ value: t('chart.minLimit', { value: trigger.min }), fontSize: 11, fill: '#ef4444', position: 'insideTopLeft' }}
-                    />
-                  )}
-                  {typeof trigger?.max === 'number' && (
-                    <ReferenceLine
-                      y={trigger.max}
-                      stroke="#ef4444"
-                      strokeDasharray="6 4"
-                      label={{ value: t('chart.maxLimit', { value: trigger.max }), fontSize: 11, fill: '#ef4444', position: 'insideBottomLeft' }}
-                    />
-                  )}
-                  <Line
-                    type="monotone"
-                    dataKey="value"
-                    stroke={lineColors[index % lineColors.length]}
-                    strokeWidth={2}
-                    dot={false}
-                    name={toSensorLabel(sensorKey)}
-                  />
-                  {mode === 'history' && chartData.length > 20 && (
-                    <Brush
-                      dataKey="time"
-                      height={24}
-                      stroke="#94a3b8"
-                      tickFormatter={(ts: number) => formatAxisTime(ts, spanMs, locale)}
-                    />
-                  )}
-                </ComposedChart>
-              </ResponsiveContainer>
-            </section>
-            )
-          })}
+      <div className="chart-axis">
+        <span className="chart-legend">
+          {sensors.some((id) => triggers[id]?.min !== undefined || triggers[id]?.max !== undefined) && t('chart.zone')}
+        </span>
+        <div className="chart-axis-body">
+          <div className="chart-ticks">
+            {[0, 0.25, 0.5, 0.75, 1].map((part) => (
+              <span key={part}>{formatAxisTime(from + (to - from) * part, to - from, locale)}</span>
+            ))}
+          </div>
+          <div className="zoom">
+            <span className="zoom-track" />
+            <span className="zoom-range" style={{ left: `${zoom[0] * 100}%`, width: `${(zoom[1] - zoom[0]) * 100}%` }} />
+            <input
+              type="range" min="0" max="1" step="0.01" value={zoom[0]} aria-label={t('chart.zoomStart')}
+              onChange={(event) => setZoom([Math.min(Number(event.target.value), zoom[1] - MIN_ZOOM), zoom[1]])}
+            />
+            <input
+              type="range" min="0" max="1" step="0.01" value={zoom[1]} aria-label={t('chart.zoomEnd')}
+              onChange={(event) => setZoom([zoom[0], Math.max(Number(event.target.value), zoom[0] + MIN_ZOOM)])}
+            />
+          </div>
+          <div className="zoom-hint">
+            <span>{t('chart.zoomHint')}</span>
+            {isZoomed && <button type="button" className="link" onClick={() => setZoom([0, 1])}>{t('chart.zoomReset')}</button>}
+          </div>
         </div>
-      )}
+      </div>
     </div>
+  )
+}
+
+type PlotProps = {
+  points: ChartPoint[]
+  gaps: { from: number; to: number }[]
+  trigger: TriggerListItem | undefined
+  events: TriggerExecutionEvent[]
+  domain: [number, number]
+  stats: { min: number; max: number } | null
+}
+
+function Plot({ points, gaps, trigger, events, domain, stats }: PlotProps) {
+  const { t, locale } = useI18n()
+  const gradientId = useId()
+  const { min, max } = trigger ?? {}
+  const known = [min, max, stats?.min, stats?.max].filter((value) => value !== undefined)
+  const top = known.length ? Math.max(...known) : 1
+  const bottom = known.length ? Math.min(...known) : 0
+  const pad = (top - bottom) * 0.15 || Math.abs(top) * 0.1 || 1
+  const [lo, hi] = [bottom - pad, top + pad]
+  const offset = (value: number) => (hi - value) / (hi - lo)
+  // Without limits the axis shows the extremes of the period instead.
+  const hasLimits = min !== undefined || max !== undefined
+  const marks = hasLimits ? [max, min] : [stats?.max, stats?.min]
+  const visibleEvents = events
+    .map((event) => ({ ...event, time: new Date(event.triggeredAt).getTime() }))
+    .filter(({ time }) => time >= domain[0] && time <= domain[1])
+
+  return (
+    <>
+      <div className="chart-marks" aria-hidden="true">
+        {[...new Set(marks)].map((mark) => mark !== undefined && (
+          <span key={mark} style={{ top: `${offset(mark) * 100}%` }}>{hasLimits ? mark : formatNumber(mark)}</span>
+        ))}
+      </div>
+      <div className="chart-canvas" aria-hidden="true">
+        <ResponsiveContainer width="100%" height={HEIGHT} initialDimension={{ width: 700, height: HEIGHT }}>
+          <ComposedChart data={points} margin={{ top: 0, right: 0, bottom: 0, left: 0 }} accessibilityLayer={false}>
+            <defs>
+              {/* The line changes colour exactly where it crosses a limit. */}
+              <linearGradient id={gradientId} gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="0" y2={HEIGHT}>
+                {max !== undefined && <><stop offset={0} className="stop-alarm" /><stop offset={offset(max)} className="stop-alarm" /></>}
+                <stop offset={max === undefined ? 0 : offset(max)} className="stop-ok" />
+                <stop offset={min === undefined ? 1 : offset(min)} className="stop-ok" />
+                {min !== undefined && <><stop offset={offset(min)} className="stop-alarm" /><stop offset={1} className="stop-alarm" /></>}
+              </linearGradient>
+            </defs>
+            <XAxis dataKey="time" type="number" scale="time" domain={domain} allowDataOverflow hide />
+            <YAxis domain={[lo, hi]} allowDataOverflow hide />
+            {(min !== undefined || max !== undefined) && (
+              <ReferenceArea y1={min ?? lo} y2={max ?? hi} className="chart-band" stroke="none" />
+            )}
+            <Area type="linear" dataKey="range" stroke="none" className="chart-spread" isAnimationActive={false} activeDot={false} />
+            <Line type="linear" dataKey="value" stroke={`url(#${gradientId})`} strokeWidth={2} dot={points.length === 1 ? { r: 4, fill: `url(#${gradientId})`, stroke: 'none' } : false} activeDot={false} isAnimationActive={false} />
+            {gaps.filter((gap) => gap.to > domain[0] && gap.from < domain[1]).map((gap) => (
+              <ReferenceArea
+                key={gap.from}
+                x1={Math.max(gap.from, domain[0])}
+                x2={Math.min(gap.to, domain[1])}
+                ifOverflow="hidden"
+                className="chart-gap"
+                stroke="none"
+                label={{ value: t('chart.offline', { duration: formatDuration(gap.to - gap.from) }), className: 'chart-gap-label', position: 'center' }}
+              />
+            ))}
+            {visibleEvents.map((event) => (
+              <ReferenceLine
+                key={`${event.ruleId}-${event.time}`}
+                x={event.time}
+                strokeWidth={2}
+                className={`chart-event chart-event-${event.status}`}
+                label={visibleEvents.length <= 6
+                  ? { value: new Date(event.time).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }), className: 'chart-event-label', position: 'insideTopLeft' }
+                  : undefined}
+              />
+            ))}
+          </ComposedChart>
+        </ResponsiveContainer>
+      </div>
+    </>
   )
 }

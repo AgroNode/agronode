@@ -572,6 +572,104 @@ func TestTelemetryService_SetSensorTrigger(t *testing.T) {
 	})
 }
 
+func TestTelemetryService_FuzzyRuleCombinesSeparateMessages(t *testing.T) {
+	publisher := &triggerPublisherStub{}
+	service := NewTelemetryService(&telemetryRepositoryStub{}, nil)
+	service.SetTriggerPublisher(publisher)
+	rules := json.RawMessage(`{"membershipFunctions":[
+		{"name":"high","sensor":"co2","type":"right_shoulder","parameters":[1000,1400]},
+		{"name":"warm","sensor":"temp","type":"right_shoulder","parameters":[20,30]}],
+		"rules":[{"name":"r","operator":"AND","conditions":[{"sensor":"co2","membership":"high"},{"sensor":"temp","membership":"warm"}],"action":{"type":"activate","value":1}}]}`)
+	if err := service.SetSensorTrigger(context.Background(), "esp", "co2", models.SensorTrigger{FuzzyConfig: rules}); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now().UTC()
+	for _, step := range []struct {
+		name, device, sensor string
+		value                float64
+		after                time.Duration
+		commands             int
+	}{
+		{"only one condition is known", "esp", "co2", 1400, 0, 0},
+		{"another device does not count", "other", "temp", 30, time.Second, 0},
+		{"the rule waits for its own sensor", "esp", "temp", 25, time.Second, 0},
+		{"both conditions are met", "esp", "co2", 1400, 2 * time.Second, 1},
+		{"the last value of the window", "esp", "co2", 1400, time.Second + recentValueWindow, 2},
+		{"the other value is too old", "esp", "co2", 1400, 2*time.Second + recentValueWindow, 2},
+		{"a new low value replaces the old one", "esp", "temp", 10, 3*time.Second + recentValueWindow, 2},
+		{"the condition is no longer met", "esp", "co2", 1400, 4*time.Second + recentValueWindow, 2},
+	} {
+		err := service.ProcessTelemetry(context.Background(), models.TelemetryReading{
+			DeviceID: step.device, SensorID: step.sensor, Sensors: map[string]float64{step.sensor: step.value}, CreatedAt: start.Add(step.after),
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if len(publisher.commands) != step.commands {
+			t.Fatalf("%s: %d commands, want %d", step.name, len(publisher.commands), step.commands)
+		}
+	}
+	if got := publisher.commands[0].Threshold; got != 0.5 {
+		t.Fatalf("strength %v, want the lower degree 0.5", got)
+	}
+}
+
+type upsertRecorder struct {
+	triggerRepositoryStub
+	upserts []models.SensorTrigger
+	onList  func()
+}
+
+func (recorder *upsertRecorder) Upsert(_ context.Context, _, _ string, trigger models.SensorTrigger) error {
+	recorder.upserts = append(recorder.upserts, trigger)
+	return nil
+}
+
+func (recorder *upsertRecorder) ListByDeviceID(context.Context, string) (map[string]models.SensorTrigger, error) {
+	if recorder.onList != nil {
+		recorder.onList()
+	}
+	return map[string]models.SensorTrigger{}, nil
+}
+
+func TestTelemetryService_LimitsUpdateDoesNotWriteFuzzyRules(t *testing.T) {
+	repository := &upsertRecorder{}
+	service := NewTelemetryService(nil, nil)
+	service.SetTriggerRepository(repository)
+	limit := 5.0
+	rules := json.RawMessage(`{"membershipFunctions":[{"name":"m","type":"triangle","parameters":[0,5,10]}],"rules":[]}`)
+
+	for _, trigger := range []models.SensorTrigger{{FuzzyConfig: rules}, {Max: &limit}} {
+		if err := service.SetSensorTrigger(context.Background(), "esp32-lab", "co2", trigger); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(repository.upserts) != 2 || len(repository.upserts[1].FuzzyConfig) != 0 {
+		t.Fatalf("a limits update must leave the stored rules alone, got %+v", repository.upserts)
+	}
+	if active, err := service.GetSensorTrigger(context.Background(), "esp32-lab", "co2"); err != nil || string(active.FuzzyConfig) != string(rules) {
+		t.Fatalf("active rules %s, error %v", active.FuzzyConfig, err)
+	}
+}
+
+func TestTelemetryService_SlowLoadDoesNotUndoAChange(t *testing.T) {
+	repository := &upsertRecorder{}
+	service := NewTelemetryService(nil, nil)
+	service.SetTriggerRepository(repository)
+	limit := 5.0
+	repository.onList = func() {
+		// While the first list is being read, a trigger is saved.
+		repository.onList = nil
+		if err := service.SetSensorTrigger(context.Background(), "esp32-lab", "co2", models.SensorTrigger{Max: &limit}); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := service.GetSensorTrigger(context.Background(), "esp32-lab", "co2"); err != nil {
+		t.Fatalf("the saved trigger was replaced by the older list: %v", err)
+	}
+}
+
 func TestTelemetryService_SetSensorTrigger_FuzzyValidation(t *testing.T) {
 	repository := &telemetryRepositoryStub{}
 	service := NewTelemetryService(repository, nil)

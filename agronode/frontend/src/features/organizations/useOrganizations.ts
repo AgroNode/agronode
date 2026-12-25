@@ -19,7 +19,6 @@ export function useOrganizations(
       if (loadOrganizationScope() !== session.organizationId) {
         saveOrganizationScope(session.organizationId)
       }
-      return
     }
 
     let active = true
@@ -30,7 +29,7 @@ export function useOrganizations(
         const items = await queryClient.fetchQuery({ queryKey, queryFn: fetchOrganizations })
         if (!active) return
         setOrganizations(items)
-        if (selectedScope !== null && !items.some((organization) => organization.id === selectedScope)) {
+        if (session?.role === 'admin' && selectedScope !== null && !items.some((organization) => organization.id === selectedScope)) {
           onInvalidScope(null)
           saveOrganizationScope(null)
         }

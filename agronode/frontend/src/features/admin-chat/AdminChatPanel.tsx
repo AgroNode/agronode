@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 
 import { createAdminChatSocket, type AdminChatMessage } from './realtime'
 import { getLocaleTag, useI18n } from '../../i18n'
@@ -9,10 +9,12 @@ function formatTime(value: string): string {
     return value
   }
 
-  return parsed.toLocaleTimeString(getLocaleTag())
+  return parsed.toLocaleTimeString(getLocaleTag(), { hour: '2-digit', minute: '2-digit' })
 }
 
-export function AdminChatPanel() {
+const ASSISTANT = 'AgroNode Assistant'
+
+export function AdminChatPanel({ userEmail }: { userEmail: string | undefined }) {
   const { t } = useI18n()
   const [messages, setMessages] = useState<AdminChatMessage[]>([])
   const [draft, setDraft] = useState('')
@@ -38,16 +40,10 @@ export function AdminChatPanel() {
     }
   }, [])
 
-  const statusLabel = useMemo(() => {
-    switch (status) {
-      case 'connected':
-        return t('chat.connected')
-      case 'disconnected':
-        return t('chat.disconnected')
-      default:
-        return t('chat.connecting')
-    }
-  }, [status, t])
+  const statusLabel = {
+    connected: t('chat.connected'), disconnected: t('chat.disconnected'), connecting: t('chat.connecting'),
+  }[status]
+  const isUnsent = sendError || (status === 'disconnected' && draft.trim() !== '')
 
   const handleSend = (event: FormEvent) => {
     event.preventDefault()
@@ -67,44 +63,42 @@ export function AdminChatPanel() {
   }
 
   return (
-    <section className="admin-chat-panel dashboard-card" aria-label={t('chat.title')}>
-      <div className="admin-chat-header">
-        <div>
-          <p className="dashboard-card-eyebrow">{t('chat.eyebrow')}</p>
-          <h2 className="dashboard-card-title">{t('chat.title')}</h2>
-        </div>
-        <span className={`admin-chat-status admin-chat-status-${status}`}>{statusLabel}</span>
+    <section className="chat" aria-label={t('chat.title')}>
+      <div className="chat-header">
+        <h2>{t('chat.title')}</h2>
+        <span role="status" className={`chat-${status}`}>{statusLabel}</span>
       </div>
 
-      <div className="admin-chat-messages" role="log" aria-live="polite">
-        {messages.length === 0 && <p className="dashboard-message">{t('chat.empty')}</p>}
-
-        {messages.map((message) => (
-          <article key={message.id} className="admin-chat-message">
-            <header>
-              <strong>{message.sender}</strong>
-              <time>{formatTime(message.sentAt)}</time>
-            </header>
-            <p>{message.text}</p>
-          </article>
-        ))}
+      <div className="chat-messages" role="log" aria-live="polite">
+        {messages.length === 0 && <p className="hint">{t('chat.empty')}</p>}
+        {messages.map((message) => {
+          const isOwn = message.sender === userEmail
+          return (
+            <article key={message.id} className={isOwn ? 'chat-message chat-own' : 'chat-message'}>
+              <header>
+                <strong className={message.sender === ASSISTANT ? 'chat-assistant' : ''}>{isOwn ? t('chat.you') : message.sender}</strong>
+                <time dateTime={message.sentAt}>{formatTime(message.sentAt)}</time>
+              </header>
+              <p>{message.text}</p>
+            </article>
+          )
+        })}
       </div>
 
-      <form className="admin-chat-form" onSubmit={handleSend}>
+      <form className="chat-form" onSubmit={handleSend}>
         <input
-          type="text"
+          className="control"
+          aria-label={t('chat.message')}
           value={draft}
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => { setDraft(event.target.value); setSendError(false) }}
           placeholder={t('chat.placeholder')}
           maxLength={1000}
-          disabled={status !== 'connected'}
         />
-        <button type="submit" disabled={status !== 'connected' || draft.trim().length === 0}>
+        <button type="submit" className="button button-primary" disabled={status !== 'connected' || draft.trim().length === 0}>
           {t('common.send')}
         </button>
       </form>
-
-      {sendError && <p className="dashboard-message">{t('chat.notSent')}</p>}
+      {isUnsent && <p role="alert" className="error-text">{t('chat.notSent')}</p>}
     </section>
   )
 }

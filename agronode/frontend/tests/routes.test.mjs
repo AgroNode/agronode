@@ -61,8 +61,8 @@ test('admin session renders the dashboard shell', () => {
     expiresAt: 123,
   }))
   const html = renderRoute('/admin')
-  assert.match(html, /Admin panel/)
-  assert.match(html, /Admin Console/)
+  assert.match(html, /<nav[^>]*aria-label="Sections"/)
+  assert.match(html, />Chat</)
   storage.delete('agronode.session')
 })
 
@@ -75,8 +75,8 @@ test('organization session renders its dashboard rather than the admin shell', (
     expiresAt: 123,
   }))
   const html = renderRoute('/org')
-  assert.match(html, /Organization panel/)
-  assert.match(html, /Organization Workspace/)
-  assert.doesNotMatch(html, /Admin panel/)
+  assert.match(html, /<nav[^>]*aria-label="Sections"/)
+  assert.match(html, /Organization 7/)
+  assert.doesNotMatch(html, />Chat</)
   storage.delete('agronode.session')
 })

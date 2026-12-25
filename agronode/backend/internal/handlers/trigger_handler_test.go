@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,10 @@ type triggerServiceStub struct {
 
 func (stub *triggerServiceStub) SetSensorTrigger(_ context.Context, _ string, _ string, _ models.SensorTrigger) error {
 	return stub.setErr
+}
+
+func (stub *triggerServiceStub) SetFuzzyConfig(context.Context, string, string, json.RawMessage, string) (models.SensorTrigger, error) {
+	return models.SensorTrigger{}, stub.setErr
 }
 
 func (stub *triggerServiceStub) GetSensorTrigger(_ context.Context, _, _ string) (models.SensorTrigger, error) {

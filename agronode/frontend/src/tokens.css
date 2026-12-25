@@ -1,0 +1,47 @@
+/* Boje i fontovi iz docs/visual-identity.png, dopunjeni onim što mockovi koriste. */
+:root {
+  --font-body: Inter, system-ui, sans-serif;
+  --font-display: Poppins, Inter, sans-serif; /* naslovi i velike vrijednosti */
+  --radius: 6px;
+  --control-height: 44px;
+
+  /* Tamna tema (zadana) */
+  --bg: #0F172A;
+  --bg-deep: #0B1222;        /* bočni meni, panel Proba, podloga fuzzy grafa */
+  --surface: #1E293B;        /* izabrani red, forma, prozor */
+  --line: #334155;
+  --line-soft: #1E293B;      /* linije između redova */
+  --control-line: #64748B;   /* okvir polja */
+  --button-line: #475569;    /* okvir sporednog dugmeta */
+  --text: #E2E8F0;
+  --text-soft: #CBD5E1;
+  --text-muted: #94A3B8;
+  --brand: #22C55E;          /* glavno dugme, linija grafa, aktivni tab */
+  --on-brand: #052E16;
+  --link: #4ADE80;           /* linkovi i "online" */
+  --band: #15803D;           /* dozvoljeni opseg, uključen prekidač */
+  --alarm: #FBBF24;          /* vrijednost van opsega i traka alarma */
+  --on-alarm: #1C1400;
+  --danger-text: #FCA5A5;
+  --danger-line: #F87171;
+  --danger-bg: #450A0A;
+  --danger-bg-text: #FECACA;
+
+  /* Boje fuzzy zona, redom po senzoru */
+  --zone-1: #60A5FA; --zone-2: #4ADE80; --zone-3: #C084FC;
+  --zone-4: #22D3EE; --zone-5: #F472B6; --zone-6: #FB923C;
+}
+
+/* Svijetla tema, preuzeta iz mobilnih mockova */
+[data-theme='light'] {
+  --bg: #F1F5F9; --bg-deep: #FFFFFF; --surface: #FFFFFF;
+  --line: #94A3B8; --line-soft: #CBD5E1; --control-line: #64748B; --button-line: #64748B;
+  --text: #0F172A; --text-soft: #334155; --text-muted: #475569;
+  --brand: #166534; --on-brand: #FFFFFF; --link: #166534; --band: #22C55E;
+  --alarm: #92400E;          /* tekst vrijednosti; traka alarma ostaje #FBBF24 */
+  --danger-text: #B91C1C; --danger-line: #DC2626; --danger-bg: #FEE2E2; --danger-bg-text: #7F1D1D;
+
+  /* Tamnije, jer se njima pišu i nazivi zona */
+  --zone-1: #1D4ED8; --zone-2: #15803D; --zone-3: #7E22CE;
+  --zone-4: #0E7490; --zone-5: #BE185D; --zone-6: #C2410C;
+}

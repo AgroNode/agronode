@@ -82,7 +82,7 @@ func (repository *GormTriggerRepository) Upsert(context context.Context, deviceI
 func (repository *GormTriggerRepository) GetByDeviceAndSensor(context context.Context, deviceID, sensorID string) (models.SensorTrigger, error) {
 	var entity models.SensorTriggerEntity
 	db := repository.database.WithContext(context).
-		Select("sensor_triggers.id, sensor_triggers.device_id, sensor_triggers.sensor_id, sensor_triggers.min_value, sensor_triggers.max_value, sensor_triggers.target_device_id, sensor_triggers.updated_at").
+		Select("sensor_triggers.id, sensor_triggers.device_id, sensor_triggers.sensor_id, sensor_triggers.min_value, sensor_triggers.max_value, sensor_triggers.target_device_id, sensor_triggers.fuzzy_config, sensor_triggers.updated_at").
 		Where("sensor_triggers.device_id = ? AND sensor_triggers.sensor_id = ?", deviceID, sensorID)
 
 	if organizationID, ok := organizationIDFromContext(context); ok {
@@ -104,14 +104,14 @@ func (repository *GormTriggerRepository) GetByDeviceAndSensor(context context.Co
 		Min:            entity.MinValue,
 		Max:            entity.MaxValue,
 		TargetDeviceID: valueOrEmpty(entity.TargetDeviceID),
-		FuzzyConfig:    json.RawMessage(entity.FuzzyConfig),
+		FuzzyConfig:    fuzzyConfigOrNil(entity.FuzzyConfig),
 	}, nil
 }
 
 func (repository *GormTriggerRepository) ListByDeviceID(context context.Context, deviceID string) (map[string]models.SensorTrigger, error) {
 	var entities []models.SensorTriggerEntity
 	db := repository.database.WithContext(context).
-		Select("sensor_triggers.id, sensor_triggers.device_id, sensor_triggers.sensor_id, sensor_triggers.min_value, sensor_triggers.max_value, sensor_triggers.target_device_id, sensor_triggers.updated_at").
+		Select("sensor_triggers.id, sensor_triggers.device_id, sensor_triggers.sensor_id, sensor_triggers.min_value, sensor_triggers.max_value, sensor_triggers.target_device_id, sensor_triggers.fuzzy_config, sensor_triggers.updated_at").
 		Where("sensor_triggers.device_id = ?", deviceID)
 
 	if organizationID, ok := organizationIDFromContext(context); ok {
@@ -131,7 +131,7 @@ func (repository *GormTriggerRepository) ListByDeviceID(context context.Context,
 			Min:            entity.MinValue,
 			Max:            entity.MaxValue,
 			TargetDeviceID: valueOrEmpty(entity.TargetDeviceID),
-			FuzzyConfig:    json.RawMessage(entity.FuzzyConfig),
+			FuzzyConfig:    fuzzyConfigOrNil(entity.FuzzyConfig),
 		}
 	}
 
@@ -250,6 +250,15 @@ func (repository *GormTriggerRepository) ConfirmExecution(context context.Contex
 	}
 
 	return nil
+}
+
+// fuzzyConfigOrNil undoes datatypes.JSON reading a NULL column as the text "null".
+func fuzzyConfigOrNil(value datatypes.JSON) json.RawMessage {
+	if len(value) == 0 || string(value) == "null" {
+		return nil
+	}
+
+	return json.RawMessage(value)
 }
 
 func valueOrEmpty(value *string) string {

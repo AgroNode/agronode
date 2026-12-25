@@ -91,6 +91,11 @@ func newIsolationFixture(t *testing.T) *isolationFixture {
 		}
 	}
 
+	return newIsolationFixtureWithDB(db)
+}
+
+// newIsolationFixtureWithDB starts with empty caches, like a restarted backend.
+func newIsolationFixtureWithDB(db *gorm.DB) *isolationFixture {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	publisher := &recordingPublisher{}
 	devices := repositories.NewGormDeviceRepository(db)
@@ -111,6 +116,11 @@ func newIsolationFixture(t *testing.T) *isolationFixture {
 
 func (fixture *isolationFixture) request(t *testing.T, role, scope, method, path, body string) int {
 	t.Helper()
+	return fixture.send(t, role, scope, method, path, body).Code
+}
+
+func (fixture *isolationFixture) send(t *testing.T, role, scope, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+realtimeToken(t, role, 1, time.Now().Add(time.Hour)))
@@ -119,7 +129,7 @@ func (fixture *isolationFixture) request(t *testing.T, role, scope, method, path
 	}
 	recorder := httptest.NewRecorder()
 	fixture.router.ServeHTTP(recorder, request)
-	return recorder.Code
+	return recorder
 }
 
 func (fixture *isolationFixture) count(t *testing.T, table string) int64 {
@@ -206,6 +216,141 @@ func TestSetTriggerTenantIsolation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFuzzyRulesSurviveRestartAndLimitUpdates(t *testing.T) {
+	const path = "/api/triggers/own/co2"
+	const rules = `{"membershipFunctions":[{"name":"high","sensor":"co2","type":"triangle","parameters":[0,5,10]}],"rules":[{"name":"r","conditions":[{"sensor":"co2","membership":"high"}],"action":{"type":"http","value":1,"url":"https://example.com","headers":{"Authorization":"secret"}}}]}`
+	fixture := newIsolationFixture(t)
+	send := func(method, body string) string {
+		t.Helper()
+		response := fixture.send(t, models.UserRoleOrganization, "", method, path, body)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s %s: status %d %s", method, body, response.Code, response.Body)
+		}
+		return response.Body.String()
+	}
+	restart := func() { fixture = newIsolationFixtureWithDB(fixture.db) }
+
+	send(http.MethodPut, `{"max":700}`)
+	restart()
+	if got := send(http.MethodGet, ""); strings.Contains(got, "fuzzyConfig") {
+		t.Fatalf("a trigger without rules must not report any, got %s", got)
+	}
+	if status := fixture.request(t, models.UserRoleOrganization, "", http.MethodPut, path, `{}`); status != http.StatusBadRequest {
+		t.Fatalf("an empty trigger returned status %d", status)
+	}
+
+	send(http.MethodPut, `{"max":700,"fuzzyConfig":`+rules+`}`)
+	restart()
+	send(http.MethodPut, `{"max":800}`)
+	for _, when := range []string{"after a limits update", "after a restart"} {
+		if got := send(http.MethodGet, ""); !strings.Contains(got, `"max":800`) || !strings.Contains(got, "secret") {
+			t.Fatalf("%s: rules or limits are missing in %s", when, got)
+		}
+		restart()
+	}
+	send(http.MethodPut, `{}`)
+	if got := send(http.MethodGet, ""); strings.Contains(got, "max") || !strings.Contains(got, "secret") {
+		t.Fatalf("clearing the limits must keep only the rules, got %s", got)
+	}
+}
+
+func TestSetFuzzyConfigKeepsLimitsAndTarget(t *testing.T) {
+	const path = "/api/triggers/own/co2"
+	const rules = `{"membershipFunctions":[{"name":"high","type":"triangle","parameters":[0,5,10]}],"rules":[]}`
+	fixture := newIsolationFixture(t)
+	expect := func(status int, method, path, body string, parts ...string) {
+		t.Helper()
+		response := fixture.send(t, models.UserRoleOrganization, "", method, path, body)
+		if response.Code != status {
+			t.Fatalf("%s %s %s: status %d %s", method, path, body, response.Code, response.Body)
+		}
+		for _, part := range parts {
+			if !strings.Contains(response.Body.String(), part) {
+				t.Fatalf("%s %s: %s is missing in %s", method, path, part, response.Body)
+			}
+		}
+	}
+
+	expect(http.StatusOK, http.MethodPut, path+"/fuzzy", `{"fuzzyConfig":`+rules+`,"newTriggerTarget":"own-pump"}`, `"targetDeviceId":"own-pump"`)
+	expect(http.StatusOK, http.MethodPut, path, `{"min":1,"max":700,"targetDeviceId":"own"}`)
+	fixture = newIsolationFixtureWithDB(fixture.db)
+	expect(http.StatusOK, http.MethodPut, path+"/fuzzy", `{"fuzzyConfig":`+rules+`,"newTriggerTarget":"own-pump"}`)
+	fixture = newIsolationFixtureWithDB(fixture.db)
+	expect(http.StatusOK, http.MethodGet, path, "", `"min":1`, `"max":700`, `"targetDeviceId":"own"`, "high")
+
+	for _, body := range []string{`{}`, `{"fuzzyConfig":null}`, `{"fuzzyConfig":{"membershipFunctions":[],"rules":[]}}`} {
+		expect(http.StatusBadRequest, http.MethodPut, path+"/fuzzy", body)
+	}
+	expect(http.StatusNotFound, http.MethodPut, "/api/triggers/foreign/co2/fuzzy", `{"fuzzyConfig":`+rules+`}`)
+	expect(http.StatusNotFound, http.MethodPut, "/api/triggers/own/temp/fuzzy", `{"fuzzyConfig":`+rules+`,"newTriggerTarget":"foreign"}`)
+	if got := fixture.count(t, "sensor_triggers"); got != 1 {
+		t.Fatalf("%d triggers stored, want 1", got)
+	}
+}
+
+func TestChangingOneTriggerAfterRestartKeepsTheOthers(t *testing.T) {
+	const rules = `{"membershipFunctions":[{"name":"high","type":"triangle","parameters":[0,5,10]}],"rules":[]}`
+	for _, change := range []struct{ name, method, body string }{
+		{"save", http.MethodPut, `{"fuzzyConfig":` + rules + `}`},
+		{"delete", http.MethodDelete, ""},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			fixture := newIsolationFixture(t)
+			send := func(method, path, body string) string {
+				t.Helper()
+				response := fixture.send(t, models.UserRoleOrganization, "", method, "/api/triggers/own"+path, body)
+				if response.Code != http.StatusOK && response.Code != http.StatusNoContent {
+					t.Fatalf("%s %s: status %d %s", method, path, response.Code, response.Body)
+				}
+				return response.Body.String()
+			}
+			send(http.MethodPut, "/a", `{"max":1}`)
+			send(http.MethodPut, "/b", `{"max":2,"fuzzyConfig":`+rules+`}`)
+
+			fixture = newIsolationFixtureWithDB(fixture.db)
+			send(change.method, "/a", change.body)
+			if got := send(http.MethodGet, "", ""); !strings.Contains(got, `"sensorId":"b"`) {
+				t.Fatalf("the other trigger disappeared: %s", got)
+			}
+			send(http.MethodPut, "/b", `{}`)
+			if got := send(http.MethodGet, "/b", ""); !strings.Contains(got, "high") {
+				t.Fatalf("the other trigger lost its rules: %s", got)
+			}
+		})
+	}
+}
+
+func TestDeletingForeignTriggerChangesNothing(t *testing.T) {
+	fixture := newIsolationFixture(t)
+	fixture.request(t, models.UserRoleAdmin, "", http.MethodPut, "/api/triggers/foreign/co2", `{"max":700}`)
+	fixture = newIsolationFixtureWithDB(fixture.db)
+	if status := fixture.request(t, models.UserRoleOrganization, "", http.MethodDelete, "/api/triggers/foreign/co2", ""); status != http.StatusNotFound {
+		t.Fatalf("status %d", status)
+	}
+	if got := fixture.send(t, models.UserRoleAdmin, "", http.MethodGet, "/api/triggers/foreign", "").Body.String(); !strings.Contains(got, "700") {
+		t.Fatalf("the trigger is gone for its owner: %s", got)
+	}
+}
+
+func TestReadTriggerTenantIsolation(t *testing.T) {
+	fixture := newIsolationFixture(t)
+	if status := fixture.request(t, models.UserRoleAdmin, "", http.MethodPut, "/api/triggers/foreign/co2", `{"max":700}`); status != http.StatusOK {
+		t.Fatalf("status %d", status)
+	}
+	// The trigger is now cached, so only the access check protects it.
+	for _, path := range []string{"/api/triggers/foreign", "/api/triggers/foreign/co2"} {
+		if got := fixture.send(t, models.UserRoleOrganization, "", http.MethodGet, path, "").Body.String(); strings.Contains(got, "700") {
+			t.Fatalf("%s leaks another organization's trigger: %s", path, got)
+		}
+		if got := fixture.send(t, models.UserRoleOrganization, "2", http.MethodGet, path, "").Body.String(); strings.Contains(got, "700") {
+			t.Fatalf("%s leaks with a spoofed scope: %s", path, got)
+		}
+		if got := fixture.send(t, models.UserRoleAdmin, "2", http.MethodGet, path, "").Body.String(); !strings.Contains(got, "700") {
+			t.Fatalf("%s is missing for the owner: %s", path, got)
+		}
 	}
 }
 

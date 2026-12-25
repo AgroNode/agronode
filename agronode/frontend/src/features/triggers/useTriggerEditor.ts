@@ -7,9 +7,9 @@ import {
   deleteSensorTriggerByDeviceId,
   fetchSensorTriggerByDeviceId,
   fetchTriggersByDeviceId,
+  saveFuzzyConfigByDeviceId,
   saveSensorTriggerByDeviceId,
 } from './api'
-import { validateFuzzyConfig } from './fuzzyValidation'
 
 export function useTriggerEditor(deviceId: string, sensors: string[], scope: number | undefined) {
   const queryClient = useQueryClient()
@@ -25,10 +25,15 @@ export function useTriggerEditor(deviceId: string, sensors: string[], scope: num
   const [deviceTriggers, setDeviceTriggers] = useState<TriggerListItem[]>([])
   const [isLoadingTriggers, setIsLoadingTriggers] = useState(false)
   const [deletingSensor, setDeletingSensor] = useState('')
-  const [showFuzzyEditor, setShowFuzzyEditor] = useState(false)
-  const [savedFuzzyConfig, setSavedFuzzyConfig] = useState<FuzzyTrigger | null>(null)
-  const [fuzzyConfigLoadedFor, setFuzzyConfigLoadedFor] = useState('')
-  const [isFuzzyValid, setIsFuzzyValid] = useState(true)
+  // Sensors with fuzzy rules may be saved without limits. The backend keeps the rules when only limits are sent.
+  const sensorsWithRules = useRef(new Set<string>())
+  // Limits and fuzzy rules are stored together, so changes run one at a time and an older one cannot finish last.
+  const lastChange = useRef<Promise<unknown>>(Promise.resolve())
+  function enqueue<T>(change: () => Promise<T>): Promise<T> {
+    const result = lastChange.current.then(change)
+    lastChange.current = result.catch(() => undefined)
+    return result
+  }
 
   const activeTriggerSensor = useMemo(() => {
     if (sensors.length === 0) return 'temperature'
@@ -59,6 +64,7 @@ export function useTriggerEditor(deviceId: string, sensors: string[], scope: num
           queryFn: () => fetchSensorTriggerByDeviceId(deviceId, activeTriggerSensor),
         })
         if (!active) return
+        sensorsWithRules.current[trigger?.fuzzyConfig ? 'add' : 'delete'](`${deviceId}:${activeTriggerSensor}`)
         setMinThresholdInput(trigger?.min !== undefined ? String(trigger.min) : '')
         setMaxThresholdInput(trigger?.max !== undefined ? String(trigger.max) : '')
         setTargetTriggerDeviceId(trigger?.targetDeviceId ?? deviceId)
@@ -96,28 +102,6 @@ export function useTriggerEditor(deviceId: string, sensors: string[], scope: num
     return () => { active = false }
   }, [queryClient, scope, deviceId])
 
-  useEffect(() => {
-    let active = true
-    if (!showFuzzyEditor || !deviceId || !activeTriggerSensor) return
-    const configKey = `${deviceId}:${activeTriggerSensor}`
-    void queryClient.fetchQuery({
-      queryKey: ['triggers', scope ?? null, deviceId, 'sensor', activeTriggerSensor],
-      queryFn: () => fetchSensorTriggerByDeviceId(deviceId, activeTriggerSensor),
-    }).then((trigger) => {
-      if (active) {
-        setSavedFuzzyConfig(trigger?.fuzzyConfig ?? null)
-        setFuzzyConfigLoadedFor(configKey)
-      }
-    }).catch(() => {
-      if (active) {
-        setSavedFuzzyConfig(null)
-        setFuzzyConfigLoadedFor('')
-        setTriggerError(translate('trigger.err.loadValues'))
-      }
-    })
-    return () => { active = false }
-  }, [queryClient, scope, showFuzzyEditor, deviceId, activeTriggerSensor])
-
   async function refreshDeviceTriggers(requestGeneration: number) {
     await queryClient.invalidateQueries({ queryKey: ['triggers', scope ?? null, deviceId] })
     if (requestGeneration !== deviceGeneration.current) return
@@ -140,41 +124,40 @@ export function useTriggerEditor(deviceId: string, sensors: string[], scope: num
       setTriggerMessage('')
       return
     }
+    // An unfinished number such as "-" reads as an empty field, which would clear the stored limit.
+    const hasUnfinishedNumber = [...event.currentTarget.elements].some((field) =>
+      field instanceof HTMLInputElement && field.validity.badInput)
     const min = minThresholdInput.trim() === '' ? undefined : Number(minThresholdInput)
     const max = maxThresholdInput.trim() === '' ? undefined : Number(maxThresholdInput)
-    if (min === undefined && max === undefined) {
-      setTriggerError(translate('trigger.err.needThreshold'))
-      setTriggerMessage('')
-      return
-    }
-    if ((min !== undefined && Number.isNaN(min)) || (max !== undefined && Number.isNaN(max))) {
+    if (hasUnfinishedNumber || (min !== undefined && Number.isNaN(min)) || (max !== undefined && Number.isNaN(max))) {
       setTriggerError(translate('trigger.err.invalidNumbers'))
       setTriggerMessage('')
       return
     }
-    if (savedFuzzyConfig) {
-      const result = validateFuzzyConfig(savedFuzzyConfig)
-      if (result.errors.length > 0) {
-        setTriggerError(translate('trigger.err.invalidFuzzyDetail', { detail: result.errors[0] }))
-        setTriggerMessage('')
-        return
-      }
+    if (min === undefined && max === undefined && !sensorsWithRules.current.has(`${deviceId}:${sensorId}`)) {
+      setTriggerError(translate('trigger.err.needThreshold'))
+      setTriggerMessage('')
+      return
+    }
+    if (min !== undefined && max !== undefined && min >= max) {
+      setTriggerError(translate('trigger.err.order'))
+      setTriggerMessage('')
+      return
     }
     setIsSavingTrigger(true)
     setTriggerError('')
     setTriggerMessage('')
     try {
-      const saved = await saveSensorTriggerByDeviceId(deviceId, sensorId, {
+      const saved = await enqueue(() => saveSensorTriggerByDeviceId(deviceId, sensorId, {
         min, max,
         targetDeviceId: targetTriggerDeviceId.trim() || deviceId,
-        fuzzyConfig: savedFuzzyConfig ?? undefined,
-      })
+      }))
       if (requestDeviceGeneration !== deviceGeneration.current) return
       if (requestSensorGeneration === sensorGeneration.current) {
         setMinThresholdInput(saved.min !== undefined ? String(saved.min) : '')
         setMaxThresholdInput(saved.max !== undefined ? String(saved.max) : '')
         setTargetTriggerDeviceId(saved.targetDeviceId ?? deviceId)
-        setTriggerMessage(savedFuzzyConfig ? translate('trigger.msg.savedFuzzy') : translate('trigger.msg.saved'))
+        setTriggerMessage(translate('trigger.msg.saved'))
       }
       await refreshDeviceTriggers(requestDeviceGeneration)
     } catch {
@@ -190,7 +173,21 @@ export function useTriggerEditor(deviceId: string, sensors: string[], scope: num
     setMaxThresholdInput(trigger.max !== undefined ? String(trigger.max) : '')
     setTargetTriggerDeviceId(trigger.targetDeviceId ?? deviceId)
     setTriggerError('')
-    setTriggerMessage(translate('trigger.msg.loaded'))
+    setTriggerMessage('')
+  }
+
+  /** Saves fuzzy rules without touching the stored limits and target. A new rule gets the target chosen in the form. */
+  async function saveFuzzyConfig(sensorId: string, fuzzyConfig: FuzzyTrigger) {
+    const requestGeneration = deviceGeneration.current
+    await enqueue(async () => {
+      await saveFuzzyConfigByDeviceId(deviceId, sensorId, {
+        fuzzyConfig,
+        newTriggerTarget: targetTriggerDeviceId || deviceId,
+      })
+      sensorsWithRules.current.add(`${deviceId}:${sensorId}`)
+    })
+    // The rules are stored; a failed list refresh must not be reported as a failed save.
+    await refreshDeviceTriggers(requestGeneration).catch(() => console.warn('Failed to refresh triggers'))
   }
 
   async function handleDeleteTrigger(sensorId: string) {
@@ -201,7 +198,10 @@ export function useTriggerEditor(deviceId: string, sensors: string[], scope: num
     setTriggerError('')
     setTriggerMessage('')
     try {
-      await deleteSensorTriggerByDeviceId(deviceId, sensorId)
+      await enqueue(async () => {
+        await deleteSensorTriggerByDeviceId(deviceId, sensorId)
+        sensorsWithRules.current.delete(`${deviceId}:${sensorId}`)
+      })
       if (requestDeviceGeneration !== deviceGeneration.current) return
       await refreshDeviceTriggers(requestDeviceGeneration)
       if (requestSensorGeneration === sensorGeneration.current) {
@@ -222,8 +222,7 @@ export function useTriggerEditor(deviceId: string, sensors: string[], scope: num
     activeTriggerSensor, setSelectedTriggerSensor, targetTriggerDeviceId, setTargetTriggerDeviceId,
     minThresholdInput, setMinThresholdInput, maxThresholdInput, setMaxThresholdInput,
     triggerMessage, triggerError, isSavingTrigger, deviceTriggers, isLoadingTriggers, deletingSensor,
-    showFuzzyEditor, setShowFuzzyEditor, savedFuzzyConfig, setSavedFuzzyConfig,
-    fuzzyConfigLoadedFor, setFuzzyConfigLoadedFor, isFuzzyValid, setIsFuzzyValid,
+    saveFuzzyConfig,
     handleSaveTrigger, handleEditTrigger, handleDeleteTrigger,
   }
 }

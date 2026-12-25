@@ -1,6 +1,6 @@
 import type { DeviceStatusEvent, TelemetryReading } from '../../types/telemetry'
 import { getSessionToken } from '../auth/session'
-import { createReconnectableSocket } from '../../shared/realtime/socket'
+import { createReconnectableSocket, type SocketStatus } from '../../shared/realtime/socket'
 import { resolveWebSocketUrl } from '../../shared/realtime/url'
 import { isDeviceStatusEvent, isTelemetryReading } from './events'
 
@@ -9,15 +9,14 @@ function createSocket<T>(
   organizationId: number | undefined,
   isMessage: (value: unknown) => value is T,
   onMessage: (message: T) => void,
-  onError?: () => void,
+  onStatusChange?: (status: SocketStatus) => void,
 ): () => void {
   const connection = createReconnectableSocket({
     url: () => resolveWebSocketUrl(path, getSessionToken(), organizationId),
-    onError,
+    onStatusChange,
     onMessage: (message) => {
       if (!isMessage(message)) {
         console.warn(`Invalid WebSocket event received from ${path}`)
-        onError?.()
         return
       }
       onMessage(message)
@@ -29,15 +28,15 @@ function createSocket<T>(
 export function createTelemetrySocket(
   organizationId: number | undefined,
   onMessage: (reading: TelemetryReading) => void,
-  onError?: () => void,
+  onStatusChange?: (status: SocketStatus) => void,
 ): () => void {
-  return createSocket('/ws/telemetry', organizationId, isTelemetryReading, onMessage, onError)
+  return createSocket('/ws/telemetry', organizationId, isTelemetryReading, onMessage, onStatusChange)
 }
 
 export function createDeviceStatusSocket(
   organizationId: number | undefined,
   onMessage: (event: DeviceStatusEvent) => void,
-  onError?: () => void,
+  onStatusChange?: (status: SocketStatus) => void,
 ): () => void {
-  return createSocket('/ws/devices', organizationId, isDeviceStatusEvent, onMessage, onError)
+  return createSocket('/ws/devices', organizationId, isDeviceStatusEvent, onMessage, onStatusChange)
 }

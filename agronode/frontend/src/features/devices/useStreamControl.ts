@@ -26,6 +26,9 @@ export function useStreamControl(deviceId: string, sensorIds: string[], scope: n
     return deviceId ? (bySensor[`${deviceId}:${sensorId}`] ?? isStreaming) : true
   }
 
+  // Sensors can be switched one by one, so the device counts as streaming while any of them is on.
+  const isAnyStreaming = sensorIds.length > 0 ? sensorIds.some(isSensorStreaming) : isStreaming
+
   async function toggleDevice() {
     if (!deviceId) return
     const requestSelectionGeneration = selectionGeneration.current
@@ -33,7 +36,7 @@ export function useStreamControl(deviceId: string, sensorIds: string[], scope: n
     setIsSending(true)
     setError('')
     try {
-      const response = await sendDeviceStreamControl(deviceId, isStreaming ? 'pause' : 'resume', 'all')
+      const response = await sendDeviceStreamControl(deviceId, isAnyStreaming ? 'pause' : 'resume', 'all')
       if (requestScopeGeneration === scopeGeneration.current) {
         setByDevice((previous) => ({ ...previous, [deviceId]: response.streaming }))
         setBySensor((previous) => {
@@ -85,5 +88,5 @@ export function useStreamControl(deviceId: string, sensorIds: string[], scope: n
     setError('')
   }
 
-  return { isStreaming, isSending, sendingSensorId, error, isSensorStreaming, toggleDevice, toggleSensor, reset, clearPending }
+  return { isStreaming: isAnyStreaming, isSending, sendingSensorId, error, isSensorStreaming, toggleDevice, toggleSensor, reset, clearPending }
 }

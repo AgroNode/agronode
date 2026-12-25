@@ -8,7 +8,17 @@ export {
   fetchTriggerEvents,
 } from './api'
 export type { DateFilterOptions, DateFilterPeriod } from './api'
-export { downsampleData, getReadingSensorValues, mergeLiveReadings, mergeTelemetryReadings } from './readings'
+export {
+  downsampleData,
+  getReadingSensorValues,
+  groupSamples,
+  mergeLiveReadings,
+  mergeSensorSnapshots,
+  mergeTelemetryReadings,
+  recentValues,
+  type SensorSnapshots,
+} from './readings'
+export { exportTelemetryCsv } from './exportCsv'
 export { DateFilter } from './DateFilter'
 export { DataModeSelector } from './DataModeSelector'
 export { TelemetryPanel } from './TelemetryPanel'

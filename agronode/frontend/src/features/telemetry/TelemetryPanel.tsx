@@ -1,115 +1,95 @@
-import { lazy, Suspense } from 'react'
-import type { TelemetryAggregate, TelemetryReading, TriggerExecutionEvent, TriggerListItem } from '../../types/telemetry'
+import { lazy, Suspense, useState } from 'react'
 import { useI18n } from '../../i18n'
-import { formatSensorLabel, getSensorUnit, SensorCard, SensorVisibilitySelector } from '../sensors'
-import { DataModeSelector } from './DataModeSelector'
-import { DateFilter } from './DateFilter'
+import type { TelemetryAggregate, TelemetryReading, TriggerExecutionEvent, TriggerListItem } from '../../types/telemetry'
+import { SensorVisibilitySelector } from '../sensors/SensorVisibilitySelector'
 import type { DateFilterPeriod } from './api'
+import { DataModeSelector, type PeriodChoice } from './DataModeSelector'
+import { DateFilter } from './DateFilter'
+import type { SensorSnapshot } from './readings'
 
 const TelemetryLineChart = lazy(() =>
-  import('../../charts/TelemetryLineChart').then((module) => ({
-    default: module.TelemetryLineChart,
-  })),
+  import('../../charts/TelemetryLineChart').then((module) => ({ default: module.TelemetryLineChart })),
 )
 
 type Props = {
-  selectedDeviceId: string
-  selectedTelemetrySensor: string
-  availableSensors: string[]
+  sensors: string[]
   visibleSensors: string[]
-  latestSensors: Record<string, number> | null
+  snapshot: SensorSnapshot
+  /** Every reading of the period, for exact statistics. */
   telemetry: TelemetryReading[]
+  /** The readings drawn on the graph, possibly thinned out. */
   deviceTelemetry: TelemetryReading[]
   dataMode: 'live' | 'history'
   dateFilterPeriod: DateFilterPeriod
+  customStartDate: string | undefined
+  customEndDate: string | undefined
   aggregate: TelemetryAggregate | null
   executionEvents: TriggerExecutionEvent[]
-  deviceTriggers: TriggerListItem[]
+  triggers: Record<string, TriggerListItem>
+  isLoading: boolean
   onChangeMode: (mode: 'live' | 'history') => void
-  onSelectSensor: (sensorId: string) => void
   onFilterChange: (period: DateFilterPeriod, startDate?: string, endDate?: string) => void
   onToggleSensor: (sensorId: string) => void
 }
 
 export function TelemetryPanel({
-  selectedDeviceId,
-  selectedTelemetrySensor,
-  availableSensors,
-  visibleSensors,
-  latestSensors,
-  telemetry,
-  deviceTelemetry,
-  dataMode,
-  dateFilterPeriod,
-  aggregate,
-  executionEvents,
-  deviceTriggers,
-  onChangeMode,
-  onSelectSensor,
-  onFilterChange,
-  onToggleSensor,
+  sensors, visibleSensors, snapshot, telemetry, deviceTelemetry, dataMode, dateFilterPeriod,
+  customStartDate, customEndDate, aggregate, executionEvents, triggers, isLoading, onChangeMode, onFilterChange, onToggleSensor,
 }: Props) {
   const { t } = useI18n()
-  const originalDeviceData = telemetry.filter((reading) => reading.deviceId === selectedDeviceId)
-  const isDownsampled = dataMode === 'history' && originalDeviceData.length > 100 && deviceTelemetry.length < originalDeviceData.length
+  const shown: PeriodChoice = dataMode === 'live' ? 'live' : dateFilterPeriod || 'hour'
+  const [choosingDates, setChoosingDates] = useState(shown === 'custom')
+
+  const handlePeriod = (choice: PeriodChoice) => {
+    setChoosingDates(choice === 'custom')
+    if (choice === 'live') onChangeMode('live')
+    else if (choice !== 'custom') {
+      onFilterChange(choice)
+      onChangeMode('history')
+    }
+  }
+
+  const isHistory = dataMode === 'history'
+  const isAveraged = isHistory && (aggregate?.buckets.length ?? 0) > 0
+  const isThinned = isHistory && !isAveraged && deviceTelemetry.length < telemetry.length
 
   return (
-    <section className="dashboard-tab-panel">
-      <DataModeSelector mode={dataMode} onChange={onChangeMode} />
+    <section className="telemetry">
+      <div className="telemetry-controls">
+        <DataModeSelector value={choosingDates ? 'custom' : shown} onChange={handlePeriod} />
+        <SensorVisibilitySelector sensors={sensors} selectedSensors={visibleSensors} onToggleSensor={onToggleSensor} />
+      </div>
 
-      {selectedDeviceId && (
-        <section className="dashboard-card dashboard-card-soft telemetry-sensor-filter">
-          <label className="trigger-field">
-            <span>{t('telemetry.filterBySensor')}</span>
-            <select value={selectedTelemetrySensor} onChange={(event) => onSelectSensor(event.target.value)}>
-              <option value="all">{t('telemetry.allSensors')}</option>
-              {availableSensors.map((sensorKey) => (
-                <option key={sensorKey} value={sensorKey}>{formatSensorLabel(sensorKey)}</option>
-              ))}
-            </select>
-          </label>
-        </section>
+      {choosingDates && (
+        <DateFilter
+          startDate={customStartDate}
+          endDate={customEndDate}
+          onApply={(start, end) => { onFilterChange('custom', start, end); onChangeMode('history') }}
+          onReset={() => handlePeriod('live')}
+        />
+      )}
+      {isAveraged && <p className="muted">{t('telemetry.averaged')}</p>}
+      {isThinned && (
+        <p className="muted">{t('telemetry.downsampled', { shown: deviceTelemetry.length, total: telemetry.length })}</p>
       )}
 
-      {selectedDeviceId && dataMode === 'history' && (
-        <DateFilter onFilterChange={onFilterChange} selectedPeriod={dateFilterPeriod} />
-      )}
-
-      {dataMode === 'live' && <div className="dashboard-banner dashboard-banner-live">{t('telemetry.liveBanner')}</div>}
-
-      {isDownsampled && (
-        <div className="dashboard-banner dashboard-banner-warning">
-          {t('telemetry.downsampled', { shown: deviceTelemetry.length, total: originalDeviceData.length })}
-        </div>
-      )}
-
-      <SensorVisibilitySelector sensors={availableSensors} selectedSensors={visibleSensors} onToggleSensor={onToggleSensor} />
-
-      <section className="sensor-grid">
-        {visibleSensors.map((sensorKey) => (
-          <SensorCard
-            key={sensorKey}
-            label={formatSensorLabel(sensorKey)}
-            value={latestSensors?.[sensorKey] ?? null}
-            unit={getSensorUnit(sensorKey)}
-          />
-        ))}
-      </section>
-
-      <div className="dashboard-chart-shell">
-        <Suspense fallback={<div className="dashboard-loading-chart">{t('dash.loadingChart')}</div>}>
+      {visibleSensors.length === 0 ? <p className="empty">{t('chart.noSensors')}</p> : (
+        <Suspense fallback={<p role="status" className="empty">{t('dash.loadingChart')}</p>}>
           <TelemetryLineChart
+            // A new period starts without the previous zoom.
+            key={shown === 'custom' ? `${customStartDate}/${customEndDate}` : shown}
             data={deviceTelemetry}
-            statsData={dataMode === 'history' ? originalDeviceData : undefined}
-            mode={dataMode}
-            aggregate={dataMode === 'history' ? aggregate : null}
-            triggers={deviceTriggers}
-            triggerEvents={dataMode === 'history' ? executionEvents : []}
-            deviceId={selectedDeviceId}
-            selectedSensors={visibleSensors}
+            statsData={isHistory ? telemetry : deviceTelemetry}
+            isHistory={isHistory}
+            aggregate={isHistory ? aggregate : null}
+            triggers={triggers}
+            triggerEvents={isHistory ? executionEvents : []}
+            currentValues={shown === 'custom' ? {} : snapshot}
+            sensors={visibleSensors}
+            isLoading={isLoading}
           />
         </Suspense>
-      </div>
+      )}
     </section>
   )
 }

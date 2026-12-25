@@ -1,31 +1,33 @@
-import { memo } from 'react'
-
 import { useI18n } from '../../i18n'
+import type { DateFilterPeriod } from './api'
 
-interface DataModeSelectorProps {
-  mode: 'live' | 'history'
-  onChange: (mode: 'live' | 'history') => void
+export type PeriodChoice = 'live' | Exclude<DateFilterPeriod, ''>
+
+const CHOICES = ['live', 'hour', 'day', 'week', 'month', 'year', 'custom'] as const
+
+type Props = {
+  value: PeriodChoice
+  onChange: (choice: PeriodChoice) => void
 }
 
-export const DataModeSelector = memo(function DataModeSelector({ mode, onChange }: DataModeSelectorProps) {
+export function DataModeSelector({ value, onChange }: Props) {
   const { t } = useI18n()
-
+  const label = (choice: PeriodChoice) => t(choice === 'live' ? 'mode.live' : `period.${choice}`)
   return (
-    <div className="data-mode-selector">
-      <button
-        type="button"
-        className={`mode-btn ${mode === 'live' ? 'active' : ''}`}
-        onClick={() => onChange('live')}
-      >
-        {t('mode.live')}
-      </button>
-      <button
-        type="button"
-        className={`mode-btn ${mode === 'history' ? 'active' : ''}`}
-        onClick={() => onChange('history')}
-      >
-        {t('mode.history')}
-      </button>
-    </div>
+    <>
+      <div role="group" aria-label={t('period.label')} className="segments">
+        {CHOICES.map((choice) => (
+          <button key={choice} type="button" aria-pressed={value === choice} onClick={() => onChange(choice)}>
+            {label(choice)}
+          </button>
+        ))}
+      </div>
+      <label className="period-select">
+        {t('period.label')}
+        <select className="control" value={value} onChange={(event) => onChange(event.target.value as PeriodChoice)}>
+          {CHOICES.map((choice) => <option key={choice} value={choice}>{label(choice)}</option>)}
+        </select>
+      </label>
+    </>
   )
-})
+}

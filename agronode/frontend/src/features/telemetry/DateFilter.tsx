@@ -1,103 +1,53 @@
-import { memo, useState } from 'react'
-import type { DateFilterPeriod } from './api'
+import { useState, type FormEvent } from 'react'
 import { useI18n } from '../../i18n'
 
-interface DateFilterProps {
-  onFilterChange: (period: DateFilterPeriod, startDate?: string, endDate?: string) => void
-  selectedPeriod: DateFilterPeriod
+type Props = {
+  /** The range already shown, if any. */
+  startDate: string | undefined
+  endDate: string | undefined
+  onApply: (startDate: string, endDate: string) => void
+  onReset: () => void
 }
 
-export const DateFilter = memo(function DateFilter({ onFilterChange, selectedPeriod }: DateFilterProps) {
+function localDay(date: Date): string {
+  const two = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`
+}
+
+function yesterday(): Date {
+  const date = new Date()
+  date.setDate(date.getDate() - 1)
+  return date
+}
+
+export function DateFilter({ startDate, endDate, onApply, onReset }: Props) {
   const { t } = useI18n()
-  const [showCustomRange, setShowCustomRange] = useState(false)
-  const [startDate, setStartDate] = useState('')
-  const [endDate, setEndDate] = useState('')
+  const [from, setFrom] = useState(() => localDay(startDate ? new Date(startDate) : yesterday()))
+  const [to, setTo] = useState(() => localDay(endDate ? new Date(endDate) : new Date()))
+  const [error, setError] = useState('')
 
-  const handlePeriodClick = (period: DateFilterPeriod) => {
-    if (period === 'custom') {
-      setShowCustomRange(true)
-    } else {
-      setShowCustomRange(false)
-      onFilterChange(period)
-    }
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault()
+    if (!from || !to) return setError(t('period.err.both'))
+    if (from > to) return setError(t('period.err.order'))
+    setError('')
+    // Both ends are whole days in the viewer's time zone.
+    onApply(new Date(`${from}T00:00:00`).toISOString(), new Date(`${to}T23:59:59`).toISOString())
   }
-
-  const handleCustomApply = () => {
-    if (startDate && endDate) {
-      const start = new Date(startDate).toISOString()
-      const end = new Date(endDate + 'T23:59:59').toISOString()
-      onFilterChange('custom', start, end)
-    }
-  }
-
-  const handleReset = () => {
-    setShowCustomRange(false)
-    setStartDate('')
-    setEndDate('')
-    onFilterChange('')
-  }
-
-  const periods: { value: DateFilterPeriod; label: string }[] = [
-    { value: 'hour', label: t('period.hour') },
-    { value: 'day', label: t('period.day') },
-    { value: 'week', label: t('period.week') },
-    { value: 'month', label: t('period.month') },
-    { value: 'year', label: t('period.year') },
-    { value: 'custom', label: t('period.custom') },
-  ]
 
   return (
-    <div className="date-filter">
-      <div className="filter-buttons">
-        {periods.map((period) => (
-          <button
-            key={period.value}
-            type="button"
-            className={`filter-btn ${selectedPeriod === period.value ? 'active' : ''}`}
-            onClick={() => handlePeriodClick(period.value)}
-          >
-            {period.label}
-          </button>
-        ))}
-        {selectedPeriod && (
-          <button type="button" className="filter-btn reset" onClick={handleReset}>
-            {t('common.reset')}
-          </button>
-        )}
-      </div>
-
-      {showCustomRange && (
-        <div className="custom-range">
-          <div className="date-inputs">
-            <div className="date-input-group">
-              <label htmlFor="start-date">{t('common.from')}</label>
-              <input
-                id="start-date"
-                type="date"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-              />
-            </div>
-            <div className="date-input-group">
-              <label htmlFor="end-date">{t('common.to')}</label>
-              <input
-                id="end-date"
-                type="date"
-                value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-              />
-            </div>
-            <button
-              className="apply-btn"
-              type="button"
-              onClick={handleCustomApply}
-              disabled={!startDate || !endDate}
-            >
-              {t('common.apply')}
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
+    <form className="date-filter" onSubmit={handleSubmit}>
+      <label className="field">
+        {t('common.from')}
+        <input className="control" type="date" value={from} onChange={(event) => setFrom(event.target.value)} />
+      </label>
+      <label className="field">
+        {t('common.to')}
+        <input className="control" type="date" value={to} onChange={(event) => setTo(event.target.value)} />
+      </label>
+      <button type="submit" className="button button-primary">{t('common.show')}</button>
+      <button type="button" className="button" onClick={onReset}>{t('common.reset')}</button>
+      <span role="status" className="error-text">{error}</span>
+    </form>
   )
-})
+}

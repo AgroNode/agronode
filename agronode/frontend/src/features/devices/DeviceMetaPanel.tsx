@@ -1,17 +1,10 @@
-import { memo } from 'react'
 import { useI18n, type TranslationKey } from '../../i18n'
 import type { DeviceMeta } from '../../types/telemetry'
-
-type DeviceMetaPanelProps = {
-  meta: DeviceMeta | undefined
-}
 
 function formatUptime(seconds: number): string {
   if (seconds < 60) return `${seconds}s`
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`
-  const h = Math.floor(seconds / 3600)
-  const m = Math.floor((seconds % 3600) / 60)
-  return `${h}h ${m}m`
+  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`
 }
 
 function rssiLabelKey(rssi: number): TranslationKey {
@@ -21,30 +14,27 @@ function rssiLabelKey(rssi: number): TranslationKey {
   return 'meta.rssi.weak'
 }
 
-export const DeviceMetaPanel = memo(function DeviceMetaPanel({ meta }: DeviceMetaPanelProps) {
-  const { t } = useI18n()
+export function DeviceMetaPanel({ meta, type }: { meta: DeviceMeta | undefined; type: string }) {
+  const { t, locale } = useI18n()
+  const items: [label: string, value: string][] = []
 
-  if (!meta) return null
-
-  const items: { label: string; value: string }[] = []
-
-  if (meta.fw) items.push({ label: 'Firmware', value: meta.fw })
-  if (meta.ip) items.push({ label: 'IP', value: meta.ip })
-  if (meta.rssi !== undefined)
-    items.push({ label: t('meta.signal'), value: `${meta.rssi} dBm (${t(rssiLabelKey(meta.rssi))})` })
-  if (meta.uptime !== undefined)
-    items.push({ label: 'Uptime', value: formatUptime(meta.uptime) })
-
+  if (meta?.rssi !== undefined) {
+    items.push([t('meta.signal'), `${String(meta.rssi).replace('-', '−')} dBm, ${t(rssiLabelKey(meta.rssi)).toLocaleLowerCase(locale)}`])
+  }
+  if (meta?.fw) items.push([t('meta.firmware'), meta.fw])
+  if (meta?.uptime !== undefined) items.push([t('meta.uptime'), formatUptime(meta.uptime)])
+  if (meta?.ip) items.push([t('meta.ip'), meta.ip])
+  if (type === 'publisher' || type === 'receiver') {
+    items.push([t('common.type'), t(type === 'publisher' ? 'device.publisher' : 'device.receiver')])
+  }
   if (items.length === 0) return null
 
   return (
-    <section className="device-meta-panel">
-      {items.map(({ label, value }) => (
-        <span key={label} className="device-meta-item">
-          <span className="device-meta-label">{label}</span>
-          <span className="device-meta-value">{value}</span>
-        </span>
-      ))}
+    <section className="device-meta">
+      <h2>{t('device.label')}</h2>
+      <dl>
+        {items.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+      </dl>
     </section>
   )
-})
+}

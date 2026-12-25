@@ -37,6 +37,11 @@ type TelemetryService struct {
 	triggers               map[string]map[string]models.SensorTrigger
 	triggerState           map[string]map[string]sensorTriggerState
 	triggerMutex           sync.RWMutex
+	// triggerChangeMutex keeps the stored triggers and the cache in the same order of changes.
+	triggerChangeMutex sync.Mutex
+	// recentValues holds the last value of every sensor by device, because devices may send each sensor in its own message.
+	recentValues      map[string]map[string]sensorValue
+	recentValuesMutex sync.Mutex
 }
 
 var ErrValidation = domaintelemetry.ErrInvalidReading
@@ -48,6 +53,15 @@ type TelemetryBroadcaster interface {
 type DeviceMetadataUpdater interface {
 	UpdateMetadataFromTelemetry(ctx context.Context, deviceID string, meta *models.DeviceMeta) error
 }
+
+type sensorValue struct {
+	value float64
+	at    time.Time
+}
+
+// recentValueWindow limits how far apart readings may be to be combined in one fuzzy rule.
+// The frontend preview uses the same limit (RECENT_VALUE_WINDOW_MS).
+const recentValueWindow = 5 * time.Minute
 
 type sensorTriggerState struct {
 	MinActive bool
@@ -61,6 +75,7 @@ func NewTelemetryService(repository repositories.TelemetryRepository, logger *sl
 		httpClient:   &http.Client{Timeout: 5 * time.Second},
 		triggers:     make(map[string]map[string]models.SensorTrigger),
 		triggerState: make(map[string]map[string]sensorTriggerState),
+		recentValues: make(map[string]map[string]sensorValue),
 	}
 }
 
@@ -119,11 +134,6 @@ func (service *TelemetryService) SetSensorTrigger(ctx context.Context, deviceID,
 		return fmt.Errorf("%w: sensor id is required", ErrValidation)
 	}
 
-	// allow fuzzy-only triggers when fuzzy config is provided
-	if trigger.Min == nil && trigger.Max == nil && len(trigger.FuzzyConfig) == 0 {
-		return fmt.Errorf("%w: at least one threshold or fuzzyConfig is required", ErrValidation)
-	}
-
 	if err := domaintrigger.ValidateThresholds(trigger.Min, trigger.Max); err != nil {
 		return fmt.Errorf("%w: %v", ErrValidation, err)
 	}
@@ -136,12 +146,8 @@ func (service *TelemetryService) SetSensorTrigger(ctx context.Context, deviceID,
 
 	// validate fuzzy config if present
 	if len(trigger.FuzzyConfig) > 0 {
-		var ft fuzzy.FuzzyTrigger
-		if err := json.Unmarshal(trigger.FuzzyConfig, &ft); err != nil {
-			return fmt.Errorf("%w: fuzzyConfig invalid json", ErrValidation)
-		}
-		if err := fuzzy.ValidateFuzzyTrigger(ft); err != nil {
-			return fmt.Errorf("%w: %v", ErrValidation, err)
+		if err := validateFuzzyConfig(trigger.FuzzyConfig); err != nil {
+			return err
 		}
 	}
 
@@ -155,6 +161,85 @@ func (service *TelemetryService) SetSensorTrigger(ctx context.Context, deviceID,
 		}
 	}
 
+	service.triggerChangeMutex.Lock()
+	defer service.triggerChangeMutex.Unlock()
+	if err := service.ensureTriggersLoaded(ctx, trimmedDeviceID); err != nil {
+		return err
+	}
+
+	// An update of the limits alone keeps the fuzzy rules. The repository leaves the stored ones untouched.
+	active := trigger
+	if len(active.FuzzyConfig) == 0 {
+		service.triggerMutex.RLock()
+		active.FuzzyConfig = service.triggers[trimmedDeviceID][trimmedSensorID].FuzzyConfig
+		service.triggerMutex.RUnlock()
+	}
+	if active.Min == nil && active.Max == nil && len(active.FuzzyConfig) == 0 {
+		return fmt.Errorf("%w: at least one threshold or fuzzyConfig is required", ErrValidation)
+	}
+
+	return service.storeTrigger(ctx, trimmedDeviceID, trimmedSensorID, trigger, active)
+}
+
+// SetFuzzyConfig replaces only the fuzzy rules. The limits and the target stay as they are at the
+// moment of the change; newTriggerTarget is used when the sensor has no trigger yet.
+func (service *TelemetryService) SetFuzzyConfig(ctx context.Context, deviceID, sensorID string, config json.RawMessage, newTriggerTarget string) (models.SensorTrigger, error) {
+	trimmedDeviceID := strings.TrimSpace(deviceID)
+	if trimmedDeviceID == "" {
+		return models.SensorTrigger{}, fmt.Errorf("%w: device id is required", ErrValidation)
+	}
+
+	trimmedSensorID := strings.TrimSpace(sensorID)
+	if trimmedSensorID == "" {
+		return models.SensorTrigger{}, fmt.Errorf("%w: sensor id is required", ErrValidation)
+	}
+
+	if err := validateFuzzyConfig(config); err != nil {
+		return models.SensorTrigger{}, err
+	}
+	if err := ensureDeviceAccess(ctx, service.devices, trimmedDeviceID); err != nil {
+		return models.SensorTrigger{}, err
+	}
+
+	service.triggerChangeMutex.Lock()
+	defer service.triggerChangeMutex.Unlock()
+	if err := service.ensureTriggersLoaded(ctx, trimmedDeviceID); err != nil {
+		return models.SensorTrigger{}, err
+	}
+
+	service.triggerMutex.RLock()
+	trigger, exists := service.triggers[trimmedDeviceID][trimmedSensorID]
+	service.triggerMutex.RUnlock()
+	if !exists {
+		trigger = normalizeTriggerTarget(trimmedDeviceID, models.SensorTrigger{TargetDeviceID: newTriggerTarget})
+		if trigger.TargetDeviceID != trimmedDeviceID {
+			if err := ensureDeviceAccess(ctx, service.devices, trigger.TargetDeviceID); err != nil {
+				return models.SensorTrigger{}, err
+			}
+		}
+	}
+	trigger.FuzzyConfig = config
+
+	if err := service.storeTrigger(ctx, trimmedDeviceID, trimmedSensorID, trigger, trigger); err != nil {
+		return models.SensorTrigger{}, err
+	}
+	return trigger, nil
+}
+
+func validateFuzzyConfig(config json.RawMessage) error {
+	var trigger fuzzy.FuzzyTrigger
+	if err := json.Unmarshal(config, &trigger); err != nil {
+		return fmt.Errorf("%w: fuzzyConfig invalid json", ErrValidation)
+	}
+	if err := fuzzy.ValidateFuzzyTrigger(trigger); err != nil {
+		return fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	return nil
+}
+
+// storeTrigger writes trigger to the database and makes active the one that is evaluated.
+// The caller holds triggerChangeMutex.
+func (service *TelemetryService) storeTrigger(ctx context.Context, trimmedDeviceID, trimmedSensorID string, trigger, active models.SensorTrigger) error {
 	if service.sensorRepository != nil {
 		if err := service.sensorRepository.Upsert(ctx, trimmedDeviceID, trimmedSensorID); err != nil {
 			return err
@@ -173,7 +258,7 @@ func (service *TelemetryService) SetSensorTrigger(ctx context.Context, deviceID,
 	if service.triggers[trimmedDeviceID] == nil {
 		service.triggers[trimmedDeviceID] = make(map[string]models.SensorTrigger)
 	}
-	service.triggers[trimmedDeviceID][trimmedSensorID] = trigger
+	service.triggers[trimmedDeviceID][trimmedSensorID] = active
 
 	if service.triggerState[trimmedDeviceID] == nil {
 		service.triggerState[trimmedDeviceID] = make(map[string]sensorTriggerState)
@@ -196,6 +281,14 @@ func (service *TelemetryService) GetSensorTrigger(ctx context.Context, deviceID,
 	trimmedSensorID := strings.TrimSpace(sensorID)
 	if trimmedSensorID == "" {
 		return models.SensorTrigger{}, fmt.Errorf("%w: sensor id is required", ErrValidation)
+	}
+
+	// The cache below is shared by all organizations.
+	if err := ensureDeviceAccess(ctx, service.devices, trimmedDeviceID); err != nil {
+		if errors.Is(err, repositories.ErrDeviceNotFound) {
+			return models.SensorTrigger{}, repositories.ErrNotFound
+		}
+		return models.SensorTrigger{}, err
 	}
 
 	service.triggerMutex.RLock()
@@ -235,6 +328,14 @@ func (service *TelemetryService) ListSensorTriggers(ctx context.Context, deviceI
 	trimmedDeviceID := strings.TrimSpace(deviceID)
 	if trimmedDeviceID == "" {
 		return nil, fmt.Errorf("%w: device id is required", ErrValidation)
+	}
+
+	// The cache below is shared by all organizations.
+	if err := ensureDeviceAccess(ctx, service.devices, trimmedDeviceID); err != nil {
+		if errors.Is(err, repositories.ErrDeviceNotFound) {
+			return map[string]models.SensorTrigger{}, nil
+		}
+		return nil, err
 	}
 
 	service.triggerMutex.RLock()
@@ -282,6 +383,19 @@ func (service *TelemetryService) DeleteSensorTrigger(ctx context.Context, device
 	trimmedSensorID := strings.TrimSpace(sensorID)
 	if trimmedSensorID == "" {
 		return fmt.Errorf("%w: sensor id is required", ErrValidation)
+	}
+
+	if err := ensureDeviceAccess(ctx, service.devices, trimmedDeviceID); err != nil {
+		if errors.Is(err, repositories.ErrDeviceNotFound) {
+			return repositories.ErrNotFound
+		}
+		return err
+	}
+
+	service.triggerChangeMutex.Lock()
+	defer service.triggerChangeMutex.Unlock()
+	if err := service.ensureTriggersLoaded(ctx, trimmedDeviceID); err != nil {
+		return err
 	}
 
 	if service.triggerRepository != nil {
@@ -623,7 +737,33 @@ func toDomainReading(reading models.TelemetryReading) domaintelemetry.Reading {
 	return domainReading
 }
 
+// combineRecentValues remembers the reading and returns it together with the last values of the
+// device's other sensors that were measured at about the same time.
+func (service *TelemetryService) combineRecentValues(reading models.TelemetryReading) map[string]float64 {
+	service.recentValuesMutex.Lock()
+	defer service.recentValuesMutex.Unlock()
+
+	values := service.recentValues[reading.DeviceID]
+	if values == nil {
+		values = make(map[string]sensorValue, len(reading.Sensors))
+		service.recentValues[reading.DeviceID] = values
+	}
+	for sensorID, value := range reading.Sensors {
+		values[sensorID] = sensorValue{value: value, at: reading.CreatedAt}
+	}
+
+	inputs := make(map[string]float64, len(values))
+	for sensorID, item := range values {
+		if reading.CreatedAt.Sub(item.at).Abs() <= recentValueWindow {
+			inputs[sensorID] = item.value
+		}
+	}
+	return inputs
+}
+
 func (service *TelemetryService) evaluateSensorTriggers(context context.Context, reading models.TelemetryReading) {
+	recentValues := service.combineRecentValues(reading)
+
 	service.triggerMutex.RLock()
 	deviceTriggers, exists := service.triggers[reading.DeviceID]
 	if !exists && service.triggerRepository != nil {
@@ -693,9 +833,8 @@ func (service *TelemetryService) evaluateSensorTriggers(context context.Context,
 					service.logger.Warn("invalid fuzzy trigger config, skipping", "deviceId", reading.DeviceID, "sensorId", sensorID, "error", err)
 				}
 			} else {
-				// Prepare inputs: use full reading.Sensors map
-				inputs := make(map[string]float64, len(reading.Sensors))
-				for k, v := range reading.Sensors {
+				inputs := make(map[string]float64, len(recentValues))
+				for k, v := range recentValues {
 					inputs[k] = v
 				}
 
@@ -969,6 +1108,22 @@ func (service *TelemetryService) persistExecutionAttempt(context context.Context
 	return executionID, true
 }
 
+// ensureTriggersLoaded must run before a trigger is changed. Otherwise the cache would hold only
+// that trigger, and the other triggers of the device would neither be listed nor evaluated.
+func (service *TelemetryService) ensureTriggersLoaded(ctx context.Context, deviceID string) error {
+	service.triggerMutex.RLock()
+	_, loaded := service.triggers[deviceID]
+	service.triggerMutex.RUnlock()
+	if loaded {
+		return nil
+	}
+
+	if err := service.loadDeviceTriggers(ctx, deviceID); err != nil && !errors.Is(err, repositories.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
 func (service *TelemetryService) loadDeviceTriggers(context context.Context, deviceID string) error {
 	if service.triggerRepository == nil {
 		return repositories.ErrNotFound
@@ -981,6 +1136,11 @@ func (service *TelemetryService) loadDeviceTriggers(context context.Context, dev
 
 	service.triggerMutex.Lock()
 	defer service.triggerMutex.Unlock()
+
+	// Loaded by another request in the meantime, and possibly changed since this list was read.
+	if service.triggers[deviceID] != nil {
+		return nil
+	}
 
 	if len(triggers) == 0 {
 		service.triggers[deviceID] = map[string]models.SensorTrigger{}
