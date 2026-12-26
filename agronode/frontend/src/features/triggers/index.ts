@@ -1,6 +1,5 @@
 export {
   deleteSensorTriggerByDeviceId,
-  evaluateFuzzyTrigger,
   evaluateSavedTrigger,
   fetchSensorTriggerByDeviceId,
   fetchTriggersByDeviceId,
@@ -11,5 +10,6 @@ export { validateFuzzyConfig } from './fuzzyValidation'
 export { useTriggerEditor } from './useTriggerEditor'
 export { useTriggerPreview } from './useTriggerPreview'
 export { TriggerEventsPanel } from './TriggerEventsPanel'
-export { useTriggerEventFormat } from './useTriggerEventFormat'
-export { TriggerPreviewModal, TriggersPanel } from './TriggersPanel'
+export { formatClock, useTriggerEventFormat } from './useTriggerEventFormat'
+export { TriggerPreviewModal } from './TriggerPreviewModal'
+export { TriggersPanel } from './TriggersPanel'

@@ -142,6 +142,7 @@ Exposes:
 - `GET /api/latest/:deviceId` - latest readings (all sensors)
 - `GET /api/triggers/:deviceId` - list triggers for device
 - `POST /api/triggers/:deviceId/:sensorId` - create/update trigger
+- `PUT /api/triggers/:deviceId/:sensorId/fuzzy` - replace the fuzzy rules, keeping the limits and the target
 - `DELETE /api/triggers/:deviceId/:sensorId` - remove trigger
 
 #### C) WebSocket (Realtime)

@@ -61,6 +61,7 @@ This reads as "temperature is high **and** humidity is low" (or `OR`, depending 
 - The name must exactly match the sensor key in telemetry (e.g. `temperature`, `humidity`) and the `sensor` field of the membership function.
 - If `sensor` is empty it is treated as `"default"`, which will not match membership functions bound to a specific sensor, so the degree will be 0. Always fill it in.
 - If a sensor has no reading, its degree is 0, so an `AND` rule does not fire (an `OR` rule can still fire through its other conditions).
+- The sensors may arrive in separate messages. A rule is evaluated when the trigger's own sensor reports, and uses the last value of the other sensors if it was measured within 5 minutes of that reading. Older values count as no reading.
 - In the editor this is a dropdown listing the device's sensors.
 
 ## Membership functions
@@ -123,4 +124,4 @@ Evaluate is also an API: `POST /api/triggers/:deviceId/:sensorId/evaluate` with 
 - Test with Evaluate first, using a few different values.
 - A rule with strength 0 does nothing, while a rule with a small strength (e.g. 0.05) still sends a command with a very small value.
 - Several rules can be active at once; each sends its own action.
-- If a sensor has no reading, the degree of its membership functions is 0.
+- If a sensor has no reading from the last 5 minutes, the degree of its membership functions is 0.

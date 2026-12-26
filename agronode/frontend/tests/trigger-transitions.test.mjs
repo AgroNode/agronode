@@ -4,6 +4,7 @@ import { createServer } from 'vite'
 
 let server
 let getTriggerTransitions
+let seedTriggerState
 
 before(async () => {
   server = await createServer({
@@ -12,7 +13,7 @@ before(async () => {
     appType: 'custom',
     logLevel: 'silent',
   })
-  ;({ getTriggerTransitions } = await server.ssrLoadModule('/src/features/telemetry/triggerTransitions.ts'))
+  ;({ getTriggerTransitions, seedTriggerState } = await server.ssrLoadModule('/src/features/telemetry/triggerTransitions.ts'))
 })
 
 after(async () => {
@@ -48,4 +49,19 @@ test('ignores readings without a configured sensor and keeps sensor states indep
   const reading = { deviceId: 'esp', createdAt: '2026-01-01T00:00:00Z', sensors: { humidity: 10 } }
   assert.deepEqual(getTriggerTransitions(reading, triggers, state).map((event) => event.sensor), ['humidity'])
   assert.deepEqual(state, { humidity: { min: true, max: false } })
+})
+
+test('an alarm that was already active is not reported as new', () => {
+  const triggers = { co2: { sensorId: 'co2', max: 1000 } }
+  const run = (known, ...values) => {
+    const state = {}
+    return values.flatMap((co2) => {
+      const reading = { deviceId: 'esp', createdAt: '2026-01-01T00:00:00Z', sensors: { co2 } }
+      seedTriggerState(reading, triggers, state, known)
+      return getTriggerTransitions(reading, triggers, state).map((event) => event.type)
+    })
+  }
+  assert.deepEqual(run({ co2: 1200 }, 1210, 900, 1100), ['recovery', 'activation'])
+  assert.deepEqual(run({}, 1210, 1220), [])
+  assert.deepEqual(run({ co2: 900 }, 1210), ['activation'])
 })

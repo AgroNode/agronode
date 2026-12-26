@@ -2,9 +2,8 @@ import { useEffect, useState } from 'react'
 import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
 
 import { clearSession, loadSession, onSessionChange } from '../features/auth'
-import { AdminDashboardPage } from '../pages/AdminDashboardPage'
+import { DashboardPage } from '../pages/DashboardPage'
 import { LoginPage } from '../pages/LoginPage'
-import { OrganizationDashboardPage } from '../pages/OrganizationDashboardPage'
 import '../App.css'
 
 function isAllowedRole(role: string): role is 'admin' | 'organization' {
@@ -55,11 +54,11 @@ function App() {
       <Route path="/login" element={role ? <Navigate to={defaultAuthenticatedPath} replace /> : <LoginPage />} />
 
       <Route element={<ProtectedRoute role={role} allowedRoles={['admin']} />}>
-        <Route path="/admin" element={<AdminDashboardPage />} />
+        <Route path="/admin" element={<DashboardPage />} />
       </Route>
 
       <Route element={<ProtectedRoute role={role} allowedRoles={['organization']} />}>
-        <Route path="/org" element={<OrganizationDashboardPage />} />
+        <Route path="/org" element={<DashboardPage />} />
       </Route>
 
       <Route path="/" element={<Navigate to={defaultAuthenticatedPath} replace />} />

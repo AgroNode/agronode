@@ -1,22 +1,22 @@
-import { getLocaleTag, useI18n } from '../../i18n'
-import { formatSensorLabel, getSensorUnit } from '../sensors/format'
+import { useI18n } from '../../i18n'
+import { formatLimit, formatSensorLabel } from '../sensors/format'
 import type { TriggerEvent } from '../telemetry/triggerTransitions'
 
+export function formatClock(time: string | number, locale: string): string {
+  const parsed = new Date(time)
+  return Number.isNaN(parsed.getTime())
+    ? String(time)
+    : parsed.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
+}
+
 export function useTriggerEventFormat() {
-  const { t } = useI18n()
-  const formatTime = (timestamp: string) => {
-    const parsed = new Date(timestamp)
-    return Number.isNaN(parsed.getTime()) ? timestamp : parsed.toLocaleTimeString(getLocaleTag())
-  }
+  const { t, locale } = useI18n()
   const describe = (event: TriggerEvent) => {
-    const params = {
-      sensor: formatSensorLabel(event.sensor),
-      limit: event.limitType === 'max' ? t('events.above') : t('events.below'),
-      value: event.value,
-      unit: getSensorUnit(event.sensor),
-      threshold: event.threshold,
-    }
-    return event.type === 'activation' ? t('events.alert', params) : t('events.normalized', params)
+    const sensor = formatSensorLabel(event.sensor)
+    if (event.type === 'recovery') return t('events.normalized', { sensor })
+    return t(event.limitType === 'max' ? 'events.above' : 'events.below', {
+      sensor, threshold: formatLimit(event.threshold, event.sensor),
+    })
   }
-  return { formatTime, describe }
+  return { formatTime: (timestamp: string) => formatClock(timestamp, locale), describe }
 }

@@ -1,44 +1,42 @@
-import { memo } from 'react'
-
 import { useI18n } from '../../i18n'
 
-type DeviceSelectorProps = {
+type Props = {
   devices: string[]
   selectedDeviceId: string
+  /** Highlighted only while the page shows the selected device. */
+  isCurrentPage: boolean
+  statuses: Record<string, string>
+  /** Number of sensors out of range; limits are known only for the selected device. */
+  alarmCount: number
   onChange: (deviceId: string) => void
-  deviceTypes?: Record<string, string>
 }
 
-export const DeviceSelector = memo(function DeviceSelector({
-  devices,
-  selectedDeviceId,
-  onChange,
-  deviceTypes,
-}: DeviceSelectorProps) {
+export function DeviceSelector({ devices, selectedDeviceId, isCurrentPage, statuses, alarmCount, onChange }: Props) {
   const { t } = useI18n()
-  const formatDeviceLabel = (deviceId: string) => {
-    const deviceType = deviceTypes?.[deviceId]
-    if (!deviceType || deviceType === 'unknown') {
-      return deviceId
-    }
-
-    return `${deviceId} (${deviceType})`
-  }
-
   return (
-    <div className="device-selector">
-      <label htmlFor="device-select">{t('device.label')}</label>
-      <select
-        id="device-select"
-        value={selectedDeviceId}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        {devices.map((deviceId) => (
-          <option key={deviceId} value={deviceId}>
-            {formatDeviceLabel(deviceId)}
-          </option>
-        ))}
-      </select>
-    </div>
+    <nav className="device-list" aria-label={t('device.list')}>
+      <h2>{t('device.list')}</h2>
+      {devices.length === 0 && <p>{t('device.none')}</p>}
+      {devices.map((deviceId) => {
+        const online = statuses[deviceId] === 'online'
+        const alarm = deviceId === selectedDeviceId && alarmCount > 0
+        return (
+          <button
+            key={deviceId}
+            type="button"
+            className="device"
+            aria-current={isCurrentPage && deviceId === selectedDeviceId ? 'page' : undefined}
+            onClick={() => onChange(deviceId)}
+          >
+            <span className="device-name">{deviceId}</span>
+            <span className={`device-state ${alarm ? 'device-alarm' : online ? 'device-online' : ''}`}>
+              {alarm
+                ? t(alarmCount === 1 ? 'device.alarmOne' : 'device.alarmMany', { n: alarmCount })
+                : online ? t('device.online') : t('device.offline')}
+            </span>
+          </button>
+        )
+      })}
+    </nav>
   )
-})
+}

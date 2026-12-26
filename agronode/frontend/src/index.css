@@ -1,14 +1,16 @@
-* {
-  box-sizing: border-box;
-}
+@import './tokens.css';
+
+* { box-sizing: border-box; }
+
+html { background: var(--bg); color-scheme: dark; }
+html[data-theme='light'] { color-scheme: light; }
 
 body {
   margin: 0;
-  font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-  background: #f7f7f8;
-  color: #111827;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 15px/1.5 var(--font-body);
+  font-variant-numeric: tabular-nums;
 }
 
-#root {
-  min-height: 100vh;
-}
+#root { min-height: 100vh; }

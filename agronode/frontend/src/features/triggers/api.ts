@@ -21,13 +21,22 @@ export async function fetchSensorTriggerByDeviceId(
 export async function saveSensorTriggerByDeviceId(
   deviceId: string,
   sensorId: string,
-  payload: { min?: number; max?: number; targetDeviceId?: string; fuzzyConfig?: FuzzyTrigger },
+  payload: { min?: number; max?: number; targetDeviceId?: string },
 ): Promise<SensorTrigger> {
   const { data } = await httpClient.put<SensorTrigger>(
     `/api/triggers/${deviceId}/${encodeURIComponent(sensorId)}`,
     payload,
   )
   return data
+}
+
+/** Replaces only the fuzzy rules; the target is used when the sensor has no trigger yet. */
+export async function saveFuzzyConfigByDeviceId(
+  deviceId: string,
+  sensorId: string,
+  payload: { fuzzyConfig: FuzzyTrigger; newTriggerTarget: string },
+): Promise<void> {
+  await httpClient.put(`/api/triggers/${deviceId}/${encodeURIComponent(sensorId)}/fuzzy`, payload)
 }
 
 export async function fetchTriggersByDeviceId(deviceId: string): Promise<TriggerListResponse> {
@@ -37,18 +46,6 @@ export async function fetchTriggersByDeviceId(deviceId: string): Promise<Trigger
 
 export async function deleteSensorTriggerByDeviceId(deviceId: string, sensorId: string): Promise<void> {
   await httpClient.delete(`/api/triggers/${deviceId}/${encodeURIComponent(sensorId)}`)
-}
-
-export async function evaluateFuzzyTrigger(
-  deviceId: string,
-  sensorId: string,
-  payload: { inputs?: Record<string, number>; trigger: FuzzyTrigger },
-): Promise<EvaluationResult> {
-  const { data } = await httpClient.post<EvaluationResult>(
-    `/api/triggers/${deviceId}/${encodeURIComponent(sensorId)}/evaluate`,
-    payload,
-  )
-  return data
 }
 
 export async function evaluateSavedTrigger(

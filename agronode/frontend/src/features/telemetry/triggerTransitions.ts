@@ -53,3 +53,20 @@ export function getTriggerTransitions(
   }
   return events
 }
+
+/**
+ * Sets the starting state of sensors seen for the first time, so that only a crossing
+ * that happens from now on is reported, not an alarm that was already active.
+ */
+export function seedTriggerState(
+  reading: TelemetryReading,
+  triggers: Record<string, TriggerListItem>,
+  state: TriggerActivationState,
+  knownValues: Record<string, number>,
+): void {
+  const sensors: Record<string, number> = {}
+  for (const [sensor, value] of Object.entries(getReadingSensorValues(reading))) {
+    if (triggers[sensor] && !state[sensor]) sensors[sensor] = knownValues[sensor] ?? value
+  }
+  if (Object.keys(sensors).length > 0) getTriggerTransitions({ ...reading, sensors }, triggers, state)
+}
