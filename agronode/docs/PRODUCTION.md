@@ -60,3 +60,5 @@ A new `SESSION_SECRET` signs everyone out.
 - **Existing devices stop connecting** once the secure broker is on, until they have credentials and TLS firmware. See [DEVICE_PROVISIONING.md](DEVICE_PROVISIONING.md#existing-devices).
 - **There are no automatic backups.** Schedule `pg_dump` for both databases and copy the result off the server.
 - Alertmanager needs a real receiver in `infra/monitoring/alertmanager/alertmanager.yml`.
+
+When something stops working, see [TROUBLESHOOTING.md](TROUBLESHOOTING.md).

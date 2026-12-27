@@ -199,11 +199,9 @@ This allows testing of:
 
 ## Integration Test Scenario
 
-Demo device is used in **AGN-17 Integration Test** to validate:
+Use the demo device to check:
 1. Device registration and discovery
 2. Per-sensor telemetry ingestion
 3. Trigger evaluation and activation
 4. WebSocket real-time broadcast
 5. Historical query and charting
-
-See [AGN-17_INTEGRATION_TEST.md](AGN-17_INTEGRATION_TEST.md) for full test suite.
