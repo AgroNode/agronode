@@ -1,0 +1,52 @@
+menu "AgroNode Firmware Configuration"
+
+    config AGRONODE_WIFI_SSID
+        string "Wi-Fi SSID"
+        default ""
+
+    config AGRONODE_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+
+    config AGRONODE_MQTT_HOST
+        string "MQTT broker host"
+        default ""
+
+    config AGRONODE_MQTT_PORT
+        int "MQTT broker port"
+        range 1 65535
+        default 8883
+
+    config AGRONODE_REGISTRATION_URL
+        string "Device registration URL"
+        default ""
+
+    config AGRONODE_PROVISIONING_TOKEN
+        string "Provisioning token"
+        default ""
+
+    config AGRONODE_NTP_SERVER
+        string "NTP server"
+        default "pool.ntp.org"
+
+    config AGRONODE_DHT_GPIO
+        int "DHT sensor GPIO"
+        range 0 33
+        default 4
+
+    config AGRONODE_ACTIVATION_GPIO
+        int "Activation GPIO"
+        range 0 33
+        default 2
+
+    config AGRONODE_PUBLISH_INTERVAL_S
+        int "Telemetry publish interval (seconds)"
+        range 1 3600
+        default 5
+
+    config AGRONODE_ACTIVATION_DURATION_S
+        int "Activation duration (seconds)"
+        range 1 3600
+        default 5
+
+endmenu
