@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import React from 'react'
+// Loaded before `window` is defined, so it does not start cache timers that would keep the process open.
+import '@tanstack/react-query'
 import { renderToString } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { createServer } from 'vite'
@@ -63,6 +65,7 @@ test('admin session renders the dashboard shell', () => {
   const html = renderRoute('/admin')
   assert.match(html, /<nav[^>]*aria-label="Sections"/)
   assert.match(html, />Chat</)
+  assert.match(html, />Management</)
   storage.delete('agronode.session')
 })
 
@@ -78,5 +81,6 @@ test('organization session renders its dashboard rather than the admin shell', (
   assert.match(html, /<nav[^>]*aria-label="Sections"/)
   assert.match(html, /Organization 7/)
   assert.doesNotMatch(html, />Chat</)
+  assert.doesNotMatch(html, />Management</)
   storage.delete('agronode.session')
 })

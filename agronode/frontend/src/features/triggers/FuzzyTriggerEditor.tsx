@@ -268,7 +268,7 @@ function LoadedEditor({
           </section>
 
           <section>
-            <button type="button" className="link" aria-expanded={jsonOpen} onClick={() => { setJsonOpen(!jsonOpen); setJsonDraft(null) }}>
+            <button type="button" className="link" aria-expanded={jsonOpen} onClick={() => setJsonOpen(!jsonOpen)}>
               {jsonOpen ? t('fuzzy.hideJson') : t('fuzzy.showJson')}
             </button>
             {jsonOpen && (
@@ -287,11 +287,12 @@ function LoadedEditor({
                     setJsonDraft(text)
                   }}
                 />
-                {isDraftInvalid
-                  ? <p role="status" className="error-text">{t('fuzzy.jsonInvalid')}</p>
-                  : <p role="status" className="muted">{t('fuzzy.jsonValid')}</p>}
               </div>
             )}
+            {/* Also while hidden, because an invalid draft blocks saving. */}
+            {isDraftInvalid
+              ? <p role="status" className="error-text">{t('fuzzy.jsonInvalid')}</p>
+              : jsonOpen && <p role="status" className="muted">{t('fuzzy.jsonValid')}</p>}
           </section>
         </div>
 

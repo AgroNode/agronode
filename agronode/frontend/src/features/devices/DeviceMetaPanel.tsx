@@ -14,10 +14,11 @@ function rssiLabelKey(rssi: number): TranslationKey {
   return 'meta.rssi.weak'
 }
 
-export function DeviceMetaPanel({ meta, type }: { meta: DeviceMeta | undefined; type: string }) {
+export function DeviceMetaPanel({ meta, type, location }: { meta: DeviceMeta | undefined; type: string; location: string | undefined }) {
   const { t, locale } = useI18n()
   const items: [label: string, value: string][] = []
 
+  if (location) items.push([t('location.label'), location])
   if (meta?.rssi !== undefined) {
     items.push([t('meta.signal'), `${String(meta.rssi).replace('-', '−')} dBm, ${t(rssiLabelKey(meta.rssi)).toLocaleLowerCase(locale)}`])
   }

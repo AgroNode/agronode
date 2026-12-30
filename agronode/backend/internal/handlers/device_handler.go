@@ -43,6 +43,9 @@ type deviceResponse struct {
 	HardwareID      string                   `json:"hardwareId,omitempty"`
 	Status          string                   `json:"status"`
 	DeviceType      string                   `json:"deviceType"`
+	OrganizationID  *uint                    `json:"organizationId,omitempty"`
+	ZoneID          *uint                    `json:"zoneId,omitempty"`
+	LifecycleStatus string                   `json:"lifecycleStatus,omitempty"`
 	FirmwareVersion string                   `json:"firmwareVersion,omitempty"`
 	Metadata        models.DeviceMetadata    `json:"metadata,omitempty"`
 	Tags            []string                 `json:"tags,omitempty"`
@@ -212,6 +215,9 @@ func toDeviceResponse(device *models.Device) deviceResponse {
 		DeviceID:        device.DeviceID,
 		Status:          device.Status,
 		DeviceType:      device.DeviceType,
+		OrganizationID:  device.OrganizationID,
+		ZoneID:          device.ZoneID,
+		LifecycleStatus: device.LifecycleStatus,
 		FirmwareVersion: device.FirmwareVersion,
 		Metadata:        device.Metadata,
 		Tags:            device.Tags,

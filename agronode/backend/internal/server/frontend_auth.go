@@ -2,15 +2,35 @@ package server
 
 import (
 	stdcontext "context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
 	"agronode/backend/internal/auth"
+	"agronode/backend/internal/handlers"
 	"agronode/backend/internal/models"
+	"agronode/backend/internal/services"
 	"agronode/backend/internal/tenancy"
 	"github.com/gin-gonic/gin"
 )
+
+// activeAccountMiddleware rejects sessions of accounts that were deleted, moved, demoted or given a new password.
+func activeAccountMiddleware(validator handlers.AccountValidator, logger *slog.Logger) gin.HandlerFunc {
+	return func(context *gin.Context) {
+		if err := validator.ValidateSubscriberAccess(context.Request.Context()); err != nil {
+			if errors.Is(err, services.ErrSessionRevoked) {
+				context.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+				return
+			}
+			logger.Error("account check failed", "error", err)
+			context.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "failed to verify session"})
+			return
+		}
+		context.Next()
+	}
+}
 
 func sessionAuthMiddleware(sessionSecret string) gin.HandlerFunc {
 	return func(context *gin.Context) {
@@ -21,6 +41,9 @@ func sessionAuthMiddleware(sessionSecret string) gin.HandlerFunc {
 		}
 
 		requestContext := tenancy.WithUserRole(context.Request.Context(), claims.Role)
+		requestContext = tenancy.WithAccount(requestContext, tenancy.Account{
+			Email: claims.Email, OrganizationID: claims.OrganizationID, Role: claims.Role, PasswordVersion: claims.PasswordVersion,
+		})
 		if claims.Role != models.UserRoleAdmin {
 			requestContext = tenancy.WithOrganizationID(requestContext, claims.OrganizationID)
 		}

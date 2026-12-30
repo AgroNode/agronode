@@ -21,6 +21,7 @@ export interface DeviceSummary {
   id: number
   deviceId: string
   deviceType?: 'publisher' | 'receiver' | 'unknown'
+  zoneId?: number
   status: string
   firmwareVersion?: string
   metadata?: {

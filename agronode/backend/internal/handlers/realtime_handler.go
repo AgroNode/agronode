@@ -25,6 +25,7 @@ type realtimeHandler struct {
 	logger   *slog.Logger
 	hub      TelemetryRealtimeHub
 	devices  realtimeDeviceLookup
+	accounts AccountValidator
 	upgrader websocket.Upgrader
 }
 
@@ -32,11 +33,12 @@ type realtimeDeviceLookup interface {
 	GetDevice(context.Context, string) (*models.Device, error)
 }
 
-func RegisterRealtimeRoutes(router *gin.Engine, logger *slog.Logger, hub TelemetryRealtimeHub, devices realtimeDeviceLookup) {
+func RegisterRealtimeRoutes(router *gin.Engine, logger *slog.Logger, hub TelemetryRealtimeHub, devices realtimeDeviceLookup, accounts AccountValidator) {
 	handler := &realtimeHandler{
-		logger:  logger,
-		hub:     hub,
-		devices: devices,
+		logger:   logger,
+		hub:      hub,
+		devices:  devices,
+		accounts: accounts,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  1024,
 			WriteBufferSize: 1024,
@@ -63,18 +65,10 @@ func (handler *realtimeHandler) authorizedScope(ctx *gin.Context) (context.Conte
 	return requestContextWithOrganizationScope(ctx)
 }
 
-// realtimeAccessValidator re-checks the subscriber's current account (existence,
-// role and organization) against the identity retained in the context.
-// It must return an error when the account was deleted, moved or demoted.
-type realtimeAccessValidator interface {
-	ValidateSubscriberAccess(context.Context) error
-}
-
 func (handler *realtimeHandler) canDeliver(ctx context.Context, deviceID string) (bool, error) {
-	if validator, ok := handler.devices.(realtimeAccessValidator); ok {
-		if err := validator.ValidateSubscriberAccess(ctx); err != nil {
-			return false, err // Error closes the socket, revoking the subscription.
-		}
+	// The account may have been deleted since the socket was opened; an error closes the socket.
+	if err := handler.accounts.ValidateSubscriberAccess(ctx); err != nil {
+		return false, err
 	}
 	if _, scoped := tenancy.OrganizationIDFromContext(ctx); !scoped {
 		return true, nil // Only an authenticated, unscoped admin can reach this branch.

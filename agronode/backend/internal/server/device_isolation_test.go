@@ -110,7 +110,7 @@ func newIsolationFixtureWithDB(db *gorm.DB) *isolationFixture {
 		router: NewRouter(logger, realtimeTestSecret, nil, telemetry,
 			services.NewDeviceStreamControlService(logger, publisher, devices), telemetry,
 			services.NewDeviceService(devices, logger), nil, realtime.NewHub(logger), nil,
-			services.NewDeviceProvisioningService(repositories.NewGormProvisioningRepository(db), logger), handlers.ProvisioningOptions{}),
+			services.NewDeviceProvisioningService(repositories.NewGormProvisioningRepository(db), logger), handlers.ProvisioningOptions{}, anyAccount{}),
 	}
 }
 
@@ -288,6 +288,24 @@ func TestSetFuzzyConfigKeepsLimitsAndTarget(t *testing.T) {
 	expect(http.StatusNotFound, http.MethodPut, "/api/triggers/own/temp/fuzzy", `{"fuzzyConfig":`+rules+`,"newTriggerTarget":"foreign"}`)
 	if got := fixture.count(t, "sensor_triggers"); got != 1 {
 		t.Fatalf("%d triggers stored, want 1", got)
+	}
+}
+
+func TestSetFuzzyConfigChecksTheExistingTarget(t *testing.T) {
+	const path = "/api/triggers/own/co2"
+	const body = `{"fuzzyConfig":{"membershipFunctions":[{"name":"high","type":"triangle","parameters":[0,5,10]}],"rules":[]}}`
+	fixture := newIsolationFixture(t)
+	for _, step := range []struct {
+		role, path, body string
+		status           int
+	}{
+		{models.UserRoleAdmin, path, `{"max":700,"targetDeviceId":"foreign"}`, http.StatusOK},
+		{models.UserRoleOrganization, path + "/fuzzy", body, http.StatusNotFound},
+		{models.UserRoleAdmin, path + "/fuzzy", body, http.StatusOK},
+	} {
+		if status := fixture.request(t, step.role, "", http.MethodPut, step.path, step.body); status != step.status {
+			t.Fatalf("%s %s: status %d, want %d", step.role, step.path, status, step.status)
+		}
 	}
 }
 

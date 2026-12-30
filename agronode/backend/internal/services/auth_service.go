@@ -39,11 +39,12 @@ func (service *AuthLoginService) Login(email, password string, now time.Time) (a
 	}
 
 	claims := auth.SessionClaims{
-		Email:          user.Email,
-		OrganizationID: user.OrganizationID,
-		Role:           models.NormalizeUserRole(user.Role),
-		IssuedAt:       now.UTC().Unix(),
-		ExpiresAt:      now.UTC().Add(service.session.TTL).Unix(),
+		Email:           user.Email,
+		OrganizationID:  user.OrganizationID,
+		Role:            models.NormalizeUserRole(user.Role),
+		PasswordVersion: auth.PasswordVersion(user.PasswordHash),
+		IssuedAt:        now.UTC().Unix(),
+		ExpiresAt:       now.UTC().Add(service.session.TTL).Unix(),
 	}
 
 	token, err := auth.SignSessionToken(service.session.Secret, claims)

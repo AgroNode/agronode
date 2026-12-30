@@ -18,8 +18,10 @@ type User struct {
 	PasswordHash   string     `gorm:"column:password_hash;not null" json:"-"`
 	Role           string     `gorm:"column:role;not null;default:'organization'" json:"role"`
 	LastLoginAt    *time.Time `gorm:"column:last_login_at" json:"lastLoginAt,omitempty"`
-	CreatedAt      time.Time  `gorm:"column:created_at;not null;default:now()" json:"createdAt"`
-	UpdatedAt      time.Time  `gorm:"column:updated_at;not null;default:now()" json:"updatedAt"`
+	// PasswordChangedAt records the last password reset. Sessions are tied to PasswordHash itself.
+	PasswordChangedAt *time.Time `gorm:"column:password_changed_at" json:"-"`
+	CreatedAt         time.Time  `gorm:"column:created_at;not null;default:now()" json:"createdAt"`
+	UpdatedAt         time.Time  `gorm:"column:updated_at;not null;default:now()" json:"updatedAt"`
 }
 
 func (User) TableName() string {

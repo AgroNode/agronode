@@ -11,7 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func NewRouter(logger *slog.Logger, sessionSecret string, authService handlers.AuthService, telemetryService handlers.TelemetryQueryService, streamControlService handlers.DeviceStreamControlService, triggerService handlers.TriggerService, deviceService handlers.DeviceRegistrationService, organizationService handlers.OrganizationService, realtimeHub *realtime.Hub, adminChatLLM services.AdminChatLLMService, provisioningService handlers.DeviceProvisioningService, provisioningOptions handlers.ProvisioningOptions) *gin.Engine {
+func NewRouter(logger *slog.Logger, sessionSecret string, authService handlers.AuthService, telemetryService handlers.TelemetryQueryService, streamControlService handlers.DeviceStreamControlService, triggerService handlers.TriggerService, deviceService handlers.DeviceRegistrationService, organizationService handlers.OrganizationService, realtimeHub *realtime.Hub, adminChatLLM services.AdminChatLLMService, provisioningService handlers.DeviceProvisioningService, provisioningOptions handlers.ProvisioningOptions, adminService handlers.AdminService) *gin.Engine {
 	router := gin.New()
 	// ClientIP (rate limiting, logs) must not believe X-Forwarded-For from arbitrary peers either.
 	trustedProxies := make([]string, 0, len(provisioningOptions.TrustedProxies))
@@ -31,16 +31,17 @@ func NewRouter(logger *slog.Logger, sessionSecret string, authService handlers.A
 	// Token-gated, so it must stay outside the session middleware.
 	handlers.RegisterPublicProvisioningRoutes(router, logger, provisioningService, provisioningOptions)
 
-	router.Use(sessionAuthMiddleware(sessionSecret))
+	router.Use(sessionAuthMiddleware(sessionSecret), activeAccountMiddleware(adminService, logger))
 
 	api := router.Group("/api")
 	handlers.RegisterTelemetryRoutes(api, logger, telemetryService)
 	handlers.RegisterDeviceRoutes(api, logger, deviceService)
 	handlers.RegisterProvisioningAdminRoutes(api, logger, provisioningService)
 	handlers.RegisterOrganizationRoutes(api, logger, organizationService)
+	handlers.RegisterAdminRoutes(api, logger, adminService)
 	handlers.RegisterDeviceStreamRoutes(api, logger, streamControlService)
 	handlers.RegisterTriggerRoutes(api, logger, triggerService)
-	handlers.RegisterRealtimeRoutes(router, logger, realtimeHub, deviceService)
+	handlers.RegisterRealtimeRoutes(router, logger, realtimeHub, deviceService, adminService)
 	handlers.RegisterAdminChatRoutes(router, logger, adminChatLLM)
 
 	return router

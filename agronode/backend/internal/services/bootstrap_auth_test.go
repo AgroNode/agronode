@@ -31,7 +31,7 @@ func bootstrapTestDB(t *testing.T) *gorm.DB {
 	t.Cleanup(func() { raw.Close() })
 	for _, statement := range []string{
 		`CREATE TABLE organizations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, slug TEXT UNIQUE, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP)`,
-		`CREATE TABLE users (id INTEGER PRIMARY KEY, organization_id INTEGER NOT NULL, email TEXT NOT NULL, full_name TEXT, password_hash TEXT NOT NULL, role TEXT NOT NULL, last_login_at DATETIME, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE(organization_id, email))`,
+		`CREATE TABLE users (id INTEGER PRIMARY KEY, organization_id INTEGER NOT NULL, email TEXT NOT NULL, full_name TEXT, password_hash TEXT NOT NULL, role TEXT NOT NULL, last_login_at DATETIME, password_changed_at DATETIME, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE(organization_id, email))`,
 	} {
 		if err := db.Exec(statement).Error; err != nil {
 			t.Fatal(err)

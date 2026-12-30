@@ -52,6 +52,67 @@ Possible errors:
 
 ---
 
+## Administration
+
+These routes require the role `admin`; other accounts get `403`. They cover all organizations and ignore `X-Organization-ID`.
+
+| Route | Body | Response |
+|---|---|---|
+| `GET /api/admin/organizations` | | `200` with `id`, `name`, `deviceCount`, `userCount` |
+| `POST /api/admin/organizations` | `{ "name": "Farm" }` | `201` with the organization |
+| `PATCH /api/admin/organizations/:id` | `{ "name": "Farm" }` | `204` |
+| `DELETE /api/admin/organizations/:id` | | `204` |
+| `GET /api/admin/organizations/:id/users` | | `200` with `id`, `email`, `role`, `createdAt` |
+| `POST /api/admin/organizations/:id/users` | `{ "email": "user@example.com", "password": "..." }` | `201` with the account, role `organization` |
+| `PUT /api/admin/users/:id/password` | `{ "password": "..." }` | `204` |
+| `DELETE /api/admin/users/:id` | | `204` |
+| `PUT /api/admin/devices/:deviceId/organization` | `{ "organizationId": 2 }` | `204` |
+| `POST /api/admin/organizations/:id/farms` | `{ "name": "Home farm" }` | `201` with `id`, `name` |
+| `POST /api/admin/farms/:id/fields` | `{ "name": "Greenhouse 1" }` | `201` with `id`, `name` |
+| `POST /api/admin/fields/:id/zones` | `{ "name": "Zone A" }` | `201` with `id`, `name` |
+| `PATCH /api/admin/farms/:id`, `/fields/:id`, `/zones/:id` | `{ "name": "New name" }` | `204` |
+| `DELETE /api/admin/farms/:id`, `/fields/:id`, `/zones/:id` | | `204` |
+| `PUT /api/admin/devices/:deviceId/zone` | `{ "zoneId": 5 }`, or `null` for no zone | `204` |
+
+- A password has at least 8 characters and at most 72 bytes.
+- Deleting an account or changing its password ends its sessions immediately.
+- Administrator accounts cannot be changed or deleted here (`404`).
+- Moving a device also moves its past readings and its own limits, and clears its zone.
+- A zone accepts only devices of its own organization (`404` otherwise).
+- A name is unique at its level: farms in an organization, fields in a farm, zones in a field.
+- A farm, field or zone can be deleted only while nothing is inside it.
+
+Possible errors:
+
+- `400` for invalid input
+- `404` when the organization, account, device, farm, field or zone does not exist
+- `409` when the name or email is taken, the organization still has devices, accounts or farms, the location is not empty, or a rule links the device with another device
+
+---
+
+## Locations
+
+### GET /api/locations
+
+Returns farms with their fields (or greenhouses) and zones, sorted by name. An organization account gets only its own; an administrator gets all, or those of `X-Organization-ID`. The `zoneId` of a device points to a zone here.
+
+Response: `200 OK`
+
+```json
+[
+  {
+    "id": 1,
+    "organizationId": 1,
+    "name": "Home farm",
+    "fields": [
+      { "id": 1, "name": "Greenhouse 1", "zones": [{ "id": 5, "name": "Zone A" }] }
+    ]
+  }
+]
+```
+
+---
+
 ## Devices
 
 ### GET /api/devices
@@ -768,6 +829,8 @@ Possible errors:
 - `500` for server errors
 
 ## Fuzzy membership function types
+
+A membership function or condition without `sensor` uses the sensor of the trigger.
 
 Fuzzy triggers accept these `membershipFunctions[].type` values:
 

@@ -6,6 +6,25 @@ type contextKey string
 
 const organizationIDContextKey contextKey = "organization_id"
 const userRoleContextKey contextKey = "user_role"
+const accountContextKey contextKey = "account"
+
+// Account identifies the session behind a request, so that it can be checked against the current user.
+type Account struct {
+	Email          string
+	OrganizationID uint
+	Role           string
+	// PasswordVersion is the auth.PasswordVersion the session was opened with.
+	PasswordVersion string
+}
+
+func WithAccount(ctx context.Context, account Account) context.Context {
+	return context.WithValue(ctx, accountContextKey, account)
+}
+
+func AccountFromContext(ctx context.Context) (Account, bool) {
+	account, ok := ctx.Value(accountContextKey).(Account)
+	return account, ok
+}
 
 func WithOrganizationID(ctx context.Context, organizationID uint) context.Context {
 	if organizationID == 0 {

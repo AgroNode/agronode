@@ -24,8 +24,17 @@ type SessionClaims struct {
 	Email          string `json:"email"`
 	OrganizationID uint   `json:"organizationId"`
 	Role           string `json:"role"`
-	IssuedAt       int64  `json:"iat"`
-	ExpiresAt      int64  `json:"exp"`
+	// PasswordVersion ties the session to the password it was opened with, see PasswordVersion.
+	PasswordVersion string `json:"pwv"`
+	IssuedAt        int64  `json:"iat"`
+	ExpiresAt       int64  `json:"exp"`
+}
+
+// PasswordVersion identifies a stored password hash without revealing it. Every hash has its own random salt,
+// so the version changes with each password reset, even when the password itself stays the same.
+func PasswordVersion(passwordHash string) string {
+	sum := sha256.Sum256([]byte(passwordHash))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 type SessionConfig struct {
