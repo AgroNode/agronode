@@ -109,6 +109,8 @@ domain, set `TRAEFIK_DOMAIN` in `agronode/.env`; the service URLs use that
 domain as a suffix. The frontend API base URL can be overridden with
 `VITE_API_BASE_URL` and is applied when the frontend image is built.
 
+If something does not work, see [Troubleshooting](agronode/docs/TROUBLESHOOTING.md).
+
 ## Frontend Login
 
 Backend creates a bootstrap admin account on first startup (when `users` table is empty):
