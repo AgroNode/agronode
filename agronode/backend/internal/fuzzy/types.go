@@ -34,6 +34,23 @@ type FuzzyTrigger struct {
 	Rules               []Rule               `json:"rules"`
 }
 
+// FillSensor sets the trigger's own sensor wherever a membership function or a condition names none.
+// The rule editor reads such configurations the same way (normalizeFuzzyConfig).
+func (trigger *FuzzyTrigger) FillSensor(sensorID string) {
+	for i := range trigger.MembershipFunctions {
+		if trigger.MembershipFunctions[i].Sensor == "" {
+			trigger.MembershipFunctions[i].Sensor = sensorID
+		}
+	}
+	for _, rule := range trigger.Rules {
+		for i := range rule.Conditions {
+			if rule.Conditions[i].Sensor == "" {
+				rule.Conditions[i].Sensor = sensorID
+			}
+		}
+	}
+}
+
 // EvaluationResult contains detailed evaluation info for logging/debugging
 type EvaluationResult struct {
 	Input       map[string]float64            `json:"input"`

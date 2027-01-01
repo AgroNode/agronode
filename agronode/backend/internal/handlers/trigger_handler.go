@@ -105,12 +105,7 @@ func (handler *triggerHandler) evaluateFuzzyTrigger(context *gin.Context) {
 		return
 	}
 
-	// fill missing membership function sensor fields with the requested sensorID for convenience
-	for i := range req.Trigger.MembershipFunctions {
-		if req.Trigger.MembershipFunctions[i].Sensor == "" {
-			req.Trigger.MembershipFunctions[i].Sensor = sensorID
-		}
-	}
+	req.Trigger.FillSensor(sensorID)
 
 	// if inputs don't include the sensorID but contain a single unnamed value under "value", map it
 	if req.Inputs == nil {
@@ -180,12 +175,7 @@ func (handler *triggerHandler) evaluateSavedTrigger(context *gin.Context) {
 		return
 	}
 
-	// fill missing membership function sensor fields with sensorID
-	for i := range ft.MembershipFunctions {
-		if ft.MembershipFunctions[i].Sensor == "" {
-			ft.MembershipFunctions[i].Sensor = sensorID
-		}
-	}
+	ft.FillSensor(sensorID)
 
 	inputs := req.Inputs
 	if inputs == nil {

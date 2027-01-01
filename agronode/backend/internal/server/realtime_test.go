@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -69,6 +71,11 @@ func (h *observedHub) SubscribeDeviceEvents() chan models.DeviceStatusEvent {
 	return ch
 }
 
+// anyAccount accepts every session, for tests whose tokens have no stored account.
+type anyAccount struct{ handlers.AdminService }
+
+func (anyAccount) ValidateSubscriberAccess(context.Context) error { return nil }
+
 func realtimeToken(t *testing.T, role string, org uint, expiry time.Time) string {
 	t.Helper()
 	token, err := auth.SignSessionToken(realtimeTestSecret, auth.SessionClaims{
@@ -88,7 +95,7 @@ func realtimeServer(t *testing.T) (*httptest.Server, *observedHub, *realtimeTest
 	devices := &realtimeTestDevices{owners: map[string]uint{"a": 1, "b": 2, "c": 1}}
 	router := gin.New()
 	router.Use(sessionAuthMiddleware(realtimeTestSecret))
-	handlers.RegisterRealtimeRoutes(router, logger, hub, devices)
+	handlers.RegisterRealtimeRoutes(router, logger, hub, devices, anyAccount{})
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
 	return server, hub, devices
@@ -268,7 +275,7 @@ func TestRealtimeWithGormDeviceOwnership(t *testing.T) {
 	hub := &observedHub{Hub: realtime.NewHub(logger), subscribed: make(chan struct{}, 1)}
 	router := gin.New()
 	router.Use(sessionAuthMiddleware(realtimeTestSecret))
-	handlers.RegisterRealtimeRoutes(router, logger, hub, services.NewDeviceService(repositories.NewGormDeviceRepository(db), logger))
+	handlers.RegisterRealtimeRoutes(router, logger, hub, services.NewDeviceService(repositories.NewGormDeviceRepository(db), logger), anyAccount{})
 	server := httptest.NewServer(router)
 	defer server.Close()
 	conn := dialRealtime(t, server, hub, "/ws/telemetry", realtimeToken(t, models.UserRoleOrganization, 1, time.Now().Add(time.Hour)), "")
@@ -290,5 +297,46 @@ func TestRequestLoggerRedactsToken(t *testing.T) {
 	router.ServeHTTP(httptest.NewRecorder(), req)
 	if strings.Contains(logs.String(), "secret-value") || !strings.Contains(logs.String(), "organizationId=42") {
 		t.Fatalf("unexpected request log: %s", logs.String())
+	}
+}
+
+type revocableAccount struct {
+	handlers.AdminService
+	revoked atomic.Bool
+}
+
+func (account *revocableAccount) ValidateSubscriberAccess(context.Context) error {
+	if account.revoked.Load() {
+		return services.ErrSessionRevoked
+	}
+	return nil
+}
+
+func TestRealtimeClosesWhenAccountIsRevoked(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	hub := &observedHub{Hub: realtime.NewHub(logger), subscribed: make(chan struct{}, 10)}
+	account := &revocableAccount{}
+	router := gin.New()
+	router.Use(sessionAuthMiddleware(realtimeTestSecret))
+	handlers.RegisterRealtimeRoutes(router, logger, hub, &realtimeTestDevices{owners: map[string]uint{"a": 1}}, account)
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+
+	conn := dialRealtime(t, server, hub, "/ws/telemetry", realtimeToken(t, models.UserRoleOrganization, 1, time.Now().Add(time.Hour)), "")
+	hub.Publish(models.TelemetryReading{DeviceID: "a"})
+	if got := readDeviceID(t, conn); got != "a" {
+		t.Fatalf("got %q before revocation", got)
+	}
+
+	account.revoked.Store(true)
+	hub.Publish(models.TelemetryReading{DeviceID: "a"})
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	_, message, err := conn.ReadMessage()
+	var netErr net.Error
+	if err == nil || (errors.As(err, &netErr) && netErr.Timeout()) {
+		t.Fatalf("socket stayed open after revocation: %s, %v", message, err)
 	}
 }

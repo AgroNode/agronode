@@ -96,9 +96,9 @@ func (repository *GormDeviceRepository) GetByDeviceID(ctx context.Context, devic
 }
 
 // fieldsWithDedicatedWriters are excluded from Update, whose callers read the whole row first: writing their
-// copy back could undo a concurrent claim, revocation or credential rotation.
+// copy back could undo a concurrent claim, move, revocation or credential rotation.
 var fieldsWithDedicatedWriters = []string{
-	"OrganizationID", "HardwareID",
+	"OrganizationID", "ZoneID", "HardwareID",
 	"MQTTUsername", "MQTTPasswordHash", "LifecycleStatus", "RegisteredAt", "CredentialsRotatedAt",
 }
 

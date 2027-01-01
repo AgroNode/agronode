@@ -178,7 +178,7 @@ func (service *TelemetryService) SetSensorTrigger(ctx context.Context, deviceID,
 		return fmt.Errorf("%w: at least one threshold or fuzzyConfig is required", ErrValidation)
 	}
 
-	return service.storeTrigger(ctx, trimmedDeviceID, trimmedSensorID, trigger, active)
+	return service.storeTrigger(ctx, trimmedDeviceID, trimmedSensorID, trigger, active, false)
 }
 
 // SetFuzzyConfig replaces only the fuzzy rules. The limits and the target stay as they are at the
@@ -211,16 +211,18 @@ func (service *TelemetryService) SetFuzzyConfig(ctx context.Context, deviceID, s
 	trigger, exists := service.triggers[trimmedDeviceID][trimmedSensorID]
 	service.triggerMutex.RUnlock()
 	if !exists {
-		trigger = normalizeTriggerTarget(trimmedDeviceID, models.SensorTrigger{TargetDeviceID: newTriggerTarget})
-		if trigger.TargetDeviceID != trimmedDeviceID {
-			if err := ensureDeviceAccess(ctx, service.devices, trigger.TargetDeviceID); err != nil {
-				return models.SensorTrigger{}, err
-			}
+		trigger = models.SensorTrigger{TargetDeviceID: newTriggerTarget}
+	}
+	trigger = normalizeTriggerTarget(trimmedDeviceID, trigger)
+	// An administrator may have pointed the existing trigger at a device of another organization.
+	if trigger.TargetDeviceID != trimmedDeviceID {
+		if err := ensureDeviceAccess(ctx, service.devices, trigger.TargetDeviceID); err != nil {
+			return models.SensorTrigger{}, err
 		}
 	}
 	trigger.FuzzyConfig = config
 
-	if err := service.storeTrigger(ctx, trimmedDeviceID, trimmedSensorID, trigger, trigger); err != nil {
+	if err := service.storeTrigger(ctx, trimmedDeviceID, trimmedSensorID, trigger, trigger, true); err != nil {
 		return models.SensorTrigger{}, err
 	}
 	return trigger, nil
@@ -238,8 +240,9 @@ func validateFuzzyConfig(config json.RawMessage) error {
 }
 
 // storeTrigger writes trigger to the database and makes active the one that is evaluated.
+// keepLimitState is for changes that leave the limits alone: an active limit alarm is then not sent again.
 // The caller holds triggerChangeMutex.
-func (service *TelemetryService) storeTrigger(ctx context.Context, trimmedDeviceID, trimmedSensorID string, trigger, active models.SensorTrigger) error {
+func (service *TelemetryService) storeTrigger(ctx context.Context, trimmedDeviceID, trimmedSensorID string, trigger, active models.SensorTrigger, keepLimitState bool) error {
 	if service.sensorRepository != nil {
 		if err := service.sensorRepository.Upsert(ctx, trimmedDeviceID, trimmedSensorID); err != nil {
 			return err
@@ -263,7 +266,9 @@ func (service *TelemetryService) storeTrigger(ctx context.Context, trimmedDevice
 	if service.triggerState[trimmedDeviceID] == nil {
 		service.triggerState[trimmedDeviceID] = make(map[string]sensorTriggerState)
 	}
-	service.triggerState[trimmedDeviceID][trimmedSensorID] = sensorTriggerState{}
+	if !keepLimitState {
+		service.triggerState[trimmedDeviceID][trimmedSensorID] = sensorTriggerState{}
+	}
 
 	if service.logger != nil {
 		service.logger.Info("sensor trigger configured", "deviceId", trimmedDeviceID, "sensorId", trimmedSensorID, "min", trigger.Min, "max", trigger.Max)
@@ -738,7 +743,8 @@ func toDomainReading(reading models.TelemetryReading) domaintelemetry.Reading {
 }
 
 // combineRecentValues remembers the reading and returns it together with the last values of the
-// device's other sensors that were measured at about the same time.
+// device's other sensors that were measured at about the same time. A delayed reading is evaluated with
+// its own values, but does not replace newer remembered ones.
 func (service *TelemetryService) combineRecentValues(reading models.TelemetryReading) map[string]float64 {
 	service.recentValuesMutex.Lock()
 	defer service.recentValuesMutex.Unlock()
@@ -748,8 +754,13 @@ func (service *TelemetryService) combineRecentValues(reading models.TelemetryRea
 		values = make(map[string]sensorValue, len(reading.Sensors))
 		service.recentValues[reading.DeviceID] = values
 	}
+	// Devices set the time themselves. A value from the future must not block the correct ones after it.
+	latestPlausible := time.Now().Add(recentValueWindow)
 	for sensorID, value := range reading.Sensors {
-		values[sensorID] = sensorValue{value: value, at: reading.CreatedAt}
+		known, exists := values[sensorID]
+		if !exists || !known.at.After(reading.CreatedAt) || known.at.After(latestPlausible) {
+			values[sensorID] = sensorValue{value: value, at: reading.CreatedAt}
+		}
 	}
 
 	inputs := make(map[string]float64, len(values))
@@ -757,6 +768,9 @@ func (service *TelemetryService) combineRecentValues(reading models.TelemetryRea
 		if reading.CreatedAt.Sub(item.at).Abs() <= recentValueWindow {
 			inputs[sensorID] = item.value
 		}
+	}
+	for sensorID, value := range reading.Sensors {
+		inputs[sensorID] = value
 	}
 	return inputs
 }
@@ -838,12 +852,7 @@ func (service *TelemetryService) evaluateSensorTriggers(context context.Context,
 					inputs[k] = v
 				}
 
-				// If membership functions don't specify sensor, assume current sensor
-				for i, mf := range fTrigger.MembershipFunctions {
-					if mf.Sensor == "" {
-						fTrigger.MembershipFunctions[i].Sensor = sensorID
-					}
-				}
+				fTrigger.FillSensor(sensorID)
 
 				eval, err := fuzzy.EvaluateTrigger(fTrigger, inputs)
 				if err != nil {

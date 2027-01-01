@@ -135,12 +135,13 @@ func main() {
 	}()
 
 	provisioningRepository := repositories.NewGormProvisioningRepository(store.DB)
+	adminService := services.NewAdminService(repositories.NewGormAdminRepository(store.DB), logger)
 	provisioningService := services.NewDeviceProvisioningService(provisioningRepository, logger)
 	router := server.NewRouter(logger, cfg.SessionSecret, authService, telemetryService, streamControlService, telemetryService, deviceService, organizationService, realtimeHub, adminChatLLM, provisioningService, handlers.ProvisioningOptions{
 		RequireHTTPS:      cfg.RegistrationRequireHTTPS,
 		RegisterRateLimit: cfg.RegistrationRateLimit,
 		TrustedProxies:    trustedProxies,
-	})
+	}, adminService)
 	httpServer := &http.Server{
 		Addr:              ":" + cfg.AppPort,
 		Handler:           router,

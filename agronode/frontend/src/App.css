@@ -91,6 +91,8 @@ textarea.control { padding: 10px 12px; font-weight: 400; resize: vertical; }
 .device:hover, .sidebar-link:hover { color: var(--text); }
 .device[aria-current], .sidebar-link[aria-current] { background: var(--surface); color: var(--text); font-weight: 500; }
 [data-theme='light'] .sidebar :is(.device, .sidebar-link)[aria-current] { background: var(--bg); }
+.device-filter { padding: 0 12px 6px; }
+:is(.device-filter, .manage-filter) .control { width: 100%; }
 .device-name { min-width: 0; overflow-wrap: anywhere; }
 .device-state { flex: none; font-size: 13px; font-weight: 400; color: var(--text-muted); }
 .device-state.device-online { color: var(--link); }
@@ -141,7 +143,7 @@ textarea.control { padding: 10px 12px; font-weight: 400; resize: vertical; }
 /* Overview */
 .sensor-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 32px; padding: 18px 0; border-bottom: 1px solid var(--line-soft); }
 .sensor-name { flex: 1 1 150px; }
-.sensor-id { display: block; font-size: 13px; font-weight: 400; color: var(--text-muted); }
+.sensor-id { display: block; overflow-wrap: anywhere; font-size: 13px; font-weight: 400; color: var(--text-muted); }
 .sensor-value { flex: 0 0 150px; font: 500 34px/1.1 var(--font-display); }
 .sensor-value .unit { font-size: 16px; }
 .sensor-range { flex: 3 1 200px; min-width: 0; }
@@ -318,6 +320,26 @@ textarea.control { padding: 10px 12px; font-weight: 400; resize: vertical; }
 .settings-row p { color: var(--text-muted); overflow-wrap: anywhere; }
 .settings-control { flex: 0 1 280px; }
 
+/* Management */
+.management { display: flex; flex-direction: column; gap: 40px; }
+.manage-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.manage-form .field { flex: 0 1 360px; }
+.manage-filter { max-width: 360px; }
+.location-tree { padding: 0; list-style: none; }
+.location-tree .location-tree { padding-left: 20px; }
+.location-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0 20px; min-height: var(--control-height); border-bottom: 1px solid var(--line-soft); overflow-wrap: anywhere; }
+.location-row .cell-links { display: flex; flex-wrap: wrap; gap: 0 20px; }
+.location-row .cell-links .link + .link { margin-left: 0; }
+.location-tree > li > .location-row > span:first-child { font-weight: 600; }
+.location-tree .location-tree > li > .location-row > span:first-child { font-weight: 400; }
+.location-form { padding: 12px 0; }
+.location-form .field { flex: 1 1 200px; }
+.location-form p { flex-basis: 100%; }
+.manage-device { overflow-wrap: anywhere; }
+.manage-table .cell-links { white-space: nowrap; }
+.manage-accounts { padding: 0; list-style: none; }
+.manage-accounts li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0 20px; min-height: var(--control-height); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+
 /* Sign-in */
 .login { display: flex; flex-wrap: wrap; min-height: 100vh; }
 .login main { flex: 1 1 380px; display: flex; flex-direction: column; justify-content: center; gap: 28px; padding: 40px clamp(20px, 6vw, 88px); }
@@ -386,7 +408,7 @@ textarea.control { padding: 10px 12px; font-weight: 400; resize: vertical; }
   .sensor-value { font-size: 28px; font-weight: 600; text-align: right; }
   .sensor-range { grid-column: 1 / -1; grid-row: 2; }
   /* The same links are in the Telemetry and Sensors tabs. */
-  .sensor-row .sparkline, .sensor-name .sensor-id, .sensor-row > .link, .alarm .button { display: none; }
+  .sensor-row .sparkline, .sensor-row > .link, .alarm .button { display: none; }
 
   .telemetry { gap: 14px; }
   .segments { display: none; }
@@ -406,7 +428,7 @@ textarea.control { padding: 10px 12px; font-weight: 400; resize: vertical; }
   .table tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 12px; padding: 14px 0; border-bottom: 1px solid var(--line-soft); }
   .table tbody :is(th, td) { padding: 0; border: 0; }
   .table .value { font-size: 18px; }
-  .sensors-table :is(.sensor-id, .cell-last) { display: none; }
+  .sensors-table .cell-last { display: none; }
   .sensors-table :is(.cell-value, .cell-range, .cell-links) { grid-column: 1; }
   .sensors-table .cell-range { font-size: 14px; color: var(--text-muted); }
   .sensors-table .cell-switch { grid-column: 2; grid-row: 1 / span 5; }
@@ -417,6 +439,9 @@ textarea.control { padding: 10px 12px; font-weight: 400; resize: vertical; }
   .cell-wide { display: none; }
   .rule-summary { display: block; font-size: 14px; font-weight: 400; color: var(--text-muted); }
   .rules-table .cell-links { grid-column: 1 / -1; }
+  .manage-table tbody tr > * { grid-column: 1 / -1; min-width: 0; }
+  .manage-table .cell-links { white-space: normal; }
+  .manage-form .field { flex-basis: 100%; }
 
   .rule-form { gap: 12px; padding: 16px; }
   .rule-sentence { display: grid; grid-template-columns: 1fr 1fr; font-size: 14px; color: var(--text-soft); }

@@ -9,6 +9,8 @@ export function useOrganizations(
   session: SessionInfo | null,
   selectedScope: number | null,
   onInvalidScope: (scope: null) => void,
+  /** Changing it loads the list again. */
+  version: number,
 ): OrganizationSummary[] {
   const queryClient = useQueryClient()
   const [organizations, setOrganizations] = useState<OrganizationSummary[]>([])
@@ -43,7 +45,7 @@ export function useOrganizations(
 
     void loadOrganizations()
     return () => { active = false }
-  }, [queryClient, session, selectedScope, onInvalidScope])
+  }, [queryClient, session, selectedScope, onInvalidScope, version])
 
   return organizations
 }

@@ -18,3 +18,7 @@ func NewOrganizationService(repository repositories.OrganizationRepository) *Org
 func (service *OrganizationService) ListOrganizations(ctx context.Context) ([]models.Organization, error) {
 	return service.repository.List(ctx)
 }
+
+func (service *OrganizationService) ListLocations(ctx context.Context) (*repositories.Locations, error) {
+	return service.repository.ListLocations(ctx)
+}

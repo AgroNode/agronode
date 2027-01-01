@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 
 import {
   downsampleData,
@@ -26,6 +26,8 @@ import {
   useTriggerPreview,
 } from '../features/triggers'
 import { useOrganizations } from '../features/organizations'
+import { fetchLocations, LocationFilter, useLocationFilter } from '../features/locations'
+import { ManagementPanel } from '../features/management'
 import { AdminChatPanel } from '../features/admin-chat'
 import { limitState, SensorsPanel } from '../features/sensors'
 import { AlarmBanner, AlarmToast, ConnectionBanner } from '../components/Alarms'
@@ -36,10 +38,13 @@ import { OrganizationSelect } from '../components/OrganizationSelect'
 import { SettingsPage } from '../components/SettingsPage'
 import { translate, useI18n, type TranslationKey } from '../i18n'
 import { clearSession, loadOrganizationScope, loadSession, saveOrganizationScope } from '../features/auth'
+import type { Farm } from '../types/location'
 import type { DeviceSensor, TelemetryAggregate, TelemetryReading, TriggerExecutionEvent, TriggerListItem } from '../types/telemetry'
 
 type Tab = 'overview' | 'telemetry' | 'sensors' | 'triggers' | 'chat'
-type View = Tab | 'settings' | 'fuzzy'
+type View = Tab | 'settings' | 'management' | 'fuzzy'
+
+const NO_FARMS: Farm[] = []
 
 const TABS: Tab[] = ['overview', 'telemetry', 'sensors', 'triggers', 'chat']
 
@@ -61,6 +66,7 @@ export function DashboardPage() {
   const [snapshots, setSnapshots] = useState<SensorSnapshots>({})
   const [deviceStatuses, setDeviceStatuses] = useState<Record<string, string>>({})
   const [deviceTypes, setDeviceTypes] = useState<Record<string, string>>({})
+  const [deviceZones, setDeviceZones] = useState<Record<string, number | undefined>>({})
   const [latestDeviceReading, setLatestDeviceReading] = useState<TelemetryReading | null>(null)
   const [selectedDeviceId, setSelectedDeviceId] = useState('')
   const [hiddenSensors, setHiddenSensors] = useState<string[]>([])
@@ -74,6 +80,8 @@ export function DashboardPage() {
   const [aggregate, setAggregate] = useState<TelemetryAggregate | null>(null)
   const [executionEvents, setExecutionEvents] = useState<TriggerExecutionEvent[]>([])
   const [view, setView] = useState<View>('overview')
+  const [organizationsVersion, setOrganizationsVersion] = useState(0)
+  const [devicesVersion, setDevicesVersion] = useState(0)
   const [fuzzySensor, setFuzzySensor] = useState('')
   const [isMenuOpen, setIsMenuOpen] = useState(false)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
@@ -138,6 +146,8 @@ export function DashboardPage() {
           }, {}),
         )
 
+        setDeviceZones(Object.fromEntries(devices.map((device) => [device.deviceId, device.zoneId])))
+
         setDeviceSensors(sensors)
 
         const availableDeviceIds = [
@@ -189,6 +199,7 @@ export function DashboardPage() {
     customStartDate,
     customEndDate,
     mergeSnapshot,
+    devicesVersion,
   ])
 
   const devices = useMemo(() => {
@@ -202,6 +213,17 @@ export function DashboardPage() {
       ]),
     ].sort((left, right) => left.localeCompare(right))
   }, [telemetry, liveData, dataMode, deviceStatuses, selectedDeviceId])
+
+  const { data: farms = NO_FARMS } = useQuery({
+    queryKey: ['locations', activeOrganizationScope ?? null],
+    queryFn: () => fetchLocations(),
+    enabled: session !== null,
+  })
+  const locationFilter = useLocationFilter(farms)
+  const deviceLocations = Object.fromEntries(devices.flatMap((deviceId) => {
+    const place = locationFilter.placeOf(deviceZones[deviceId])
+    return place ? [[deviceId, place.path]] : []
+  }))
 
   const periodTelemetry = useMemo(
     () => (dataMode === 'live' ? liveData : telemetry).filter((reading) => reading.deviceId === selectedDeviceId),
@@ -305,6 +327,7 @@ export function DashboardPage() {
     setDeviceSensors([])
     setDeviceStatuses({})
     setDeviceTypes({})
+    setDeviceZones({})
     setSnapshots({})
     resetRealtime()
     closePreview()
@@ -317,7 +340,17 @@ export function DashboardPage() {
     resetScopedState()
     setSelectedOrganizationScope(null)
   }, [resetScopedState])
-  const organizations = useOrganizations(session, selectedOrganizationScope, handleInvalidScope)
+  const organizations = useOrganizations(session, selectedOrganizationScope, handleInvalidScope, organizationsVersion)
+
+  const handleDeviceMoved = () => {
+    resetScopedState()
+    setDevicesVersion((version) => version + 1)
+  }
+
+  const handleLocationsChanged = () => {
+    void queryClient.invalidateQueries({ queryKey: ['locations'] })
+    setDevicesVersion((version) => version + 1)
+  }
 
   const visibleSensors = useMemo(
     () => sensors.filter((sensorId) => !hiddenSensors.includes(sensorId)),
@@ -382,7 +415,8 @@ export function DashboardPage() {
   )
 
   const isEmpty = !isLoading && !error && devices.length === 0
-  const isDevicePage = view !== 'settings' && !(isEmpty && view !== 'chat')
+  const isGeneralPage = view === 'settings' || view === 'management'
+  const isDevicePage = !isGeneralPage && !(isEmpty && view !== 'chat')
   const showsAllToggle = view === 'sensors'
 
   const headerAction = view === 'telemetry' ? (
@@ -424,9 +458,12 @@ export function DashboardPage() {
           <button ref={menuCloseRef} type="button" className="link menu-close" onClick={() => setIsMenuOpen(false)}>{t('common.close')}</button>
         </div>
         <DeviceSelector
-          devices={devices}
+          devices={devices.filter((deviceId) => locationFilter.matches(deviceZones[deviceId]))}
+          locations={deviceLocations}
+          filter={farms.length > 0 && devices.length > 0 && <LocationFilter farms={farms} value={locationFilter.filter} onChange={locationFilter.setFilter} />}
+          isFiltered={locationFilter.filter !== ''}
           selectedDeviceId={selectedDeviceId}
-          isCurrentPage={view !== 'settings'}
+          isCurrentPage={!isGeneralPage}
           statuses={deviceStatuses}
           alarmCount={alarmSensors.length}
           onChange={handleSelectDevice}
@@ -437,6 +474,11 @@ export function DashboardPage() {
             <div className="field"><span>{t('common.language')}</span><LanguageSwitcher /></div>
           </div>
           <span className="muted sidebar-organization">{organizationName}</span>
+          {isAdmin && (
+            <button type="button" className="sidebar-link" aria-current={view === 'management' ? 'page' : undefined} onClick={() => showView('management')}>
+              {t('manage.title')}
+            </button>
+          )}
           <button type="button" className="sidebar-link" aria-current={view === 'settings' ? 'page' : undefined} onClick={() => showView('settings')}>
             {t('settings.title')}
           </button>
@@ -459,7 +501,7 @@ export function DashboardPage() {
         ) : (
           <>
             <header className="page-header">
-              {view === 'settings' ? <h1>{t('settings.title')}</h1> : isDevicePage && (
+              {isGeneralPage ? <h1>{t(view === 'settings' ? 'settings.title' : 'manage.title')}</h1> : isDevicePage && (
                 <div>
                   <h1>{selectedDeviceId || t(view === 'chat' ? 'tab.chat' : 'overview.loadingTitle')}</h1>
                   <DeviceStatusLine
@@ -476,8 +518,8 @@ export function DashboardPage() {
               {isDevicePage && headerAction && <div className={view === 'overview' ? 'header-action header-action-overview' : 'header-action'}>{headerAction}</div>}
             </header>
 
-            {/* Without devices the sidebar offers no way out of the settings. */}
-            <nav className={view === 'settings' && devices.length > 0 ? 'tabs tabs-mobile-only' : 'tabs'} aria-label={t('tab.aria')}>
+            {/* Without devices the sidebar offers no way back to the tabs. */}
+            <nav className={isGeneralPage && devices.length > 0 ? 'tabs tabs-mobile-only' : 'tabs'} aria-label={t('tab.aria')}>
               {TABS.filter((tab) => tab !== 'chat' || isAdmin).map((tab) => (
                 <button key={tab} type="button" aria-current={view === tab ? 'page' : undefined} onClick={() => showView(tab)}>
                   {t(`tab.${tab}` satisfies TranslationKey)}
@@ -491,12 +533,21 @@ export function DashboardPage() {
                 organizationControl={organizationControl}
                 onLogout={() => clearSession()}
               />
+            ) : view === 'management' && isAdmin ? (
+              <ManagementPanel
+                onOrganizationsChanged={() => setOrganizationsVersion((version) => version + 1)}
+                onDeviceMoved={handleDeviceMoved}
+                onLocationsChanged={handleLocationsChanged}
+              />
             ) : isEmpty && view !== 'chat' ? (
               <section className="empty-page">
                 <h1>{t('empty.title')}</h1>
                 <p>{t('empty.text')}</p>
                 {isAdmin && <p className="muted">{t('empty.adminHint')}</p>}
-                <button type="button" className="button button-primary" onClick={() => showView('settings')}>{t('empty.openSettings')}</button>
+                <div className="rule-actions">
+                  <button type="button" className="button button-primary" onClick={() => showView('settings')}>{t('empty.openSettings')}</button>
+                  {isAdmin && <button type="button" className="button" onClick={() => showView('management')}>{t('manage.title')}</button>}
+                </div>
               </section>
             ) : (
               <>
@@ -527,7 +578,7 @@ export function DashboardPage() {
                       onLimits={handleOpenLimits}
                     >
                       <TriggerEventsPanel events={triggerEvents} />
-                      <DeviceMetaPanel meta={latestDeviceReading?.meta} type={deviceTypes[selectedDeviceId] ?? 'unknown'} />
+                      <DeviceMetaPanel meta={latestDeviceReading?.meta} type={deviceTypes[selectedDeviceId] ?? 'unknown'} location={deviceLocations[selectedDeviceId]} />
                     </OverviewPanel>
                   </>
                 )}

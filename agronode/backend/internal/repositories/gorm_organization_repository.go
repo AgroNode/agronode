@@ -28,3 +28,17 @@ func (repository *GormOrganizationRepository) List(ctx context.Context) ([]model
 
 	return organizations, nil
 }
+
+func (repository *GormOrganizationRepository) ListLocations(ctx context.Context) (*Locations, error) {
+	locations := &Locations{}
+	for _, rows := range []any{&locations.Farms, &locations.Fields, &locations.Zones} {
+		query := repository.database.WithContext(ctx)
+		if organizationID, ok := organizationIDFromContext(ctx); ok {
+			query = query.Where("organization_id = ?", organizationID)
+		}
+		if err := query.Order("name ASC, id ASC").Find(rows).Error; err != nil {
+			return nil, err
+		}
+	}
+	return locations, nil
+}

@@ -615,6 +615,93 @@ func TestTelemetryService_FuzzyRuleCombinesSeparateMessages(t *testing.T) {
 	}
 }
 
+func TestTelemetryService_DelayedReadingKeepsNewerValues(t *testing.T) {
+	publisher := &triggerPublisherStub{}
+	service := NewTelemetryService(&telemetryRepositoryStub{}, nil)
+	service.SetTriggerPublisher(publisher)
+	rules := json.RawMessage(`{"membershipFunctions":[{"name":"warm","sensor":"temp","type":"right_shoulder","parameters":[20,30]}],
+		"rules":[{"name":"r","conditions":[{"sensor":"temp","membership":"warm"}],"action":{"type":"activate","value":1}}]}`)
+	for _, sensor := range []string{"co2", "temp"} {
+		if err := service.SetSensorTrigger(context.Background(), "esp", sensor, models.SensorTrigger{FuzzyConfig: rules}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	start := time.Now().UTC().Add(-time.Minute)
+	for _, step := range []struct {
+		name, sensor string
+		value        float64
+		after        time.Duration
+		commands     int
+	}{
+		{"warm", "temp", 30, 2 * time.Second, 1},
+		{"a delayed reading uses its own value", "temp", 10, time.Second, 1},
+		{"the newer value is still known", "co2", 400, 3 * time.Second, 2},
+		{"a clock far ahead", "temp", 30, 24 * time.Hour, 3},
+		{"the clock is correct again", "temp", 30, 4 * time.Second, 4},
+		{"the correct value is known", "co2", 400, 5 * time.Second, 5},
+	} {
+		err := service.ProcessTelemetry(context.Background(), models.TelemetryReading{
+			DeviceID: "esp", SensorID: step.sensor, Sensors: map[string]float64{step.sensor: step.value}, CreatedAt: start.Add(step.after),
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if len(publisher.commands) != step.commands {
+			t.Fatalf("%s: %d commands, want %d", step.name, len(publisher.commands), step.commands)
+		}
+	}
+}
+
+func TestTelemetryService_FuzzyUpdateKeepsActiveLimitAlarm(t *testing.T) {
+	publisher := &triggerPublisherStub{}
+	service := NewTelemetryService(&telemetryRepositoryStub{}, nil)
+	service.SetTriggerPublisher(publisher)
+	limit := 5.0
+	send := func(want int) {
+		t.Helper()
+		err := service.ProcessTelemetry(context.Background(), models.TelemetryReading{
+			DeviceID: "esp", SensorID: "co2", Sensors: map[string]float64{"co2": 50}, CreatedAt: time.Now().UTC(),
+		})
+		if err != nil || len(publisher.commands) != want {
+			t.Fatalf("%d commands, want %d (%v)", len(publisher.commands), want, err)
+		}
+	}
+	setLimit := func() {
+		t.Helper()
+		if err := service.SetSensorTrigger(context.Background(), "esp", "co2", models.SensorTrigger{Max: &limit}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	setLimit()
+	send(1)
+	rules := json.RawMessage(`{"membershipFunctions":[{"name":"m","type":"triangle","parameters":[0,5,10]}],"rules":[]}`)
+	if _, err := service.SetFuzzyConfig(context.Background(), "esp", "co2", rules, ""); err != nil {
+		t.Fatal(err)
+	}
+	send(1)
+	setLimit()
+	send(2)
+}
+
+func TestTelemetryService_ConditionWithoutSensorUsesOwnSensor(t *testing.T) {
+	publisher := &triggerPublisherStub{}
+	service := NewTelemetryService(&telemetryRepositoryStub{}, nil)
+	service.SetTriggerPublisher(publisher)
+	rules := json.RawMessage(`{"membershipFunctions":[{"name":"high","type":"right_shoulder","parameters":[1000,1400]}],
+		"rules":[{"name":"r","conditions":[{"membership":"high"}],"action":{"type":"activate","value":1}}]}`)
+	if err := service.SetSensorTrigger(context.Background(), "esp", "co2", models.SensorTrigger{FuzzyConfig: rules}); err != nil {
+		t.Fatal(err)
+	}
+	err := service.ProcessTelemetry(context.Background(), models.TelemetryReading{
+		DeviceID: "esp", SensorID: "co2", Sensors: map[string]float64{"co2": 1400}, CreatedAt: time.Now().UTC(),
+	})
+	if err != nil || len(publisher.commands) != 1 {
+		t.Fatalf("%d commands, want 1 (%v)", len(publisher.commands), err)
+	}
+}
+
 type upsertRecorder struct {
 	triggerRepositoryStub
 	upserts []models.SensorTrigger
