@@ -67,6 +67,7 @@ func newProvisioningTestDB(t *testing.T) *gorm.DB {
 			organization_id INTEGER NOT NULL,
 			asset_section_id INTEGER NOT NULL DEFAULT 1,
 			name TEXT NOT NULL DEFAULT 'z',
+			boundary TEXT,
 			created_at DATETIME, updated_at DATETIME
 		)`,
 	}

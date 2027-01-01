@@ -379,3 +379,18 @@ func TestHandleMessage_RegisterTopic(t *testing.T) {
 		}
 	})
 }
+
+func TestParsePosition(t *testing.T) {
+	if got := parsePosition([]byte(`{"lat":44.1,"lon":18.2,"alt":300}`)); got == nil || got.Lat != 44.1 || got.Lon != 18.2 {
+		t.Fatalf("unexpected position %+v", got)
+	}
+	for _, raw := range []string{"", "null", `"x"`, "{}", `{"lat":44}`, `{"lat":"44","lon":18}`, `{"lat":0,"lon":0}`, `{"lat":91,"lon":18}`, `{"lat":44,"lon":-181}`} {
+		if got := parsePosition([]byte(raw)); got != nil {
+			t.Errorf("%s gave position %+v", raw, got)
+		}
+	}
+	payload, err := parseTelemetryPayload([]byte(`{"sensorId":"t","sensors":{"t":1},"meta":{"rssi":-50,"gps":"broken"}}`))
+	if err != nil || payload.Sensors["t"] != 1 || payload.Meta.RSSI != -50 {
+		t.Fatalf("a bad position must not cost the reading: %+v (%v)", payload, err)
+	}
+}

@@ -45,6 +45,7 @@ var orderedMigrations = []migration{
 	{Version: "000026", File: "migrations/000026_widen_device_mqtt_username.up.sql"},
 	{Version: "000027", File: "migrations/000027_add_user_password_changed_at.up.sql"},
 	{Version: "000028", File: "migrations/000028_field_name_unique_per_farm.up.sql"},
+	{Version: "000029", File: "migrations/000029_add_zone_boundary.up.sql"},
 }
 
 func RunMigrations(context context.Context, db *gorm.DB, logger *slog.Logger) error {

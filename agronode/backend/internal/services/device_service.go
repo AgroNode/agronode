@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sort"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	domaindevice "agronode/backend/internal/domain/device"
+	domaintelemetry "agronode/backend/internal/domain/telemetry"
 	"agronode/backend/internal/models"
 	"agronode/backend/internal/repositories"
 	"agronode/backend/internal/tenancy"
@@ -175,6 +177,9 @@ func (service *DeviceService) RegisterDevice(ctx context.Context, deviceID strin
 		}
 
 		if !isDeviceMetadataEmpty(metadata) {
+			if metadata.GPS == nil {
+				metadata.GPS = existingDevice.Metadata.GPS
+			}
 			existingDevice.Metadata = metadata
 			shouldUpdate = true
 		}
@@ -472,6 +477,11 @@ func (service *DeviceService) UpdateMetadataFromTelemetry(ctx context.Context, d
 		changed = true
 	}
 
+	if meta.GPS != nil && (device.Metadata.GPS == nil || *device.Metadata.GPS != *meta.GPS) {
+		device.Metadata.GPS = meta.GPS
+		changed = true
+	}
+
 	if meta.Uptime > 0 {
 		uptimeSeconds := strconv.FormatUint(meta.Uptime, 10)
 		if device.Metadata.Hardware["uptimeSeconds"] != uptimeSeconds {
@@ -549,6 +559,9 @@ func validateDeviceID(deviceID string) error {
 }
 
 func validateDeviceMetadata(metadata models.DeviceMetadata) error {
+	if metadata.GPS != nil && !domaintelemetry.Position(*metadata.GPS).IsValid() {
+		return fmt.Errorf("%w: gps must have a valid lat and lon", ErrDeviceValidation)
+	}
 	return (domaindevice.Metadata{
 		Battery:        metadata.Battery,
 		SignalStrength: metadata.SignalStrength,
@@ -595,7 +608,7 @@ func normalizeSensorNames(sensorNames []string) []string {
 }
 
 func isDeviceMetadataEmpty(metadata models.DeviceMetadata) bool {
-	return metadata.Battery == nil && metadata.SignalStrength == nil && len(metadata.Hardware) == 0
+	return metadata.Battery == nil && metadata.SignalStrength == nil && len(metadata.Hardware) == 0 && metadata.GPS == nil
 }
 
 func normalizeDeviceListParams(params DeviceListParams) (DeviceListParams, error) {

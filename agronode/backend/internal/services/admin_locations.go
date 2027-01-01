@@ -2,7 +2,9 @@ package services
 
 import (
 	"context"
+	"errors"
 
+	"agronode/backend/internal/domain/telemetry"
 	"agronode/backend/internal/repositories"
 )
 
@@ -49,5 +51,30 @@ func (service *AdminService) SetDeviceZone(ctx context.Context, deviceID string,
 		return err
 	}
 	service.audit(ctx, "device.zone_changed", "deviceId", deviceID, "zoneId", zoneID)
+	return nil
+}
+
+const maxBoundaryCorners = 200
+
+var errInvalidBoundary = errors.Join(ErrAdminValidation, errors.New("boundary must have 3 to 200 corners, each a valid [lat, lon]"))
+
+// SetZoneBoundary stores the corners of a zone on the map as [lat, lon]; nil removes them.
+func (service *AdminService) SetZoneBoundary(ctx context.Context, zoneID uint, corners [][]float64) error {
+	var boundary [][2]float64
+	if corners != nil {
+		if len(corners) < 3 || len(corners) > maxBoundaryCorners {
+			return errInvalidBoundary
+		}
+		for _, corner := range corners {
+			if len(corner) != 2 || !(telemetry.Position{Lat: corner[0], Lon: corner[1]}).IsValid() {
+				return errInvalidBoundary
+			}
+			boundary = append(boundary, [2]float64{corner[0], corner[1]})
+		}
+	}
+	if err := service.repository.SetZoneBoundary(ctx, zoneID, boundary); err != nil {
+		return err
+	}
+	service.audit(ctx, "zone.boundary_changed", "id", zoneID, "corners", len(boundary))
 	return nil
 }

@@ -35,6 +35,7 @@ type AdminService interface {
 	RenameLocation(ctx context.Context, level repositories.LocationLevel, id uint, name string) error
 	DeleteLocation(ctx context.Context, level repositories.LocationLevel, id uint) error
 	SetDeviceZone(ctx context.Context, deviceID string, zoneID *uint) error
+	SetZoneBoundary(ctx context.Context, zoneID uint, corners [][]float64) error
 }
 
 type adminHandler struct {
