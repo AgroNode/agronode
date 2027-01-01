@@ -90,7 +90,7 @@ func newAdminFixture(t *testing.T) *adminFixture {
 				password_hash TEXT, role TEXT, last_login_at DATETIME, password_changed_at DATETIME, created_at DATETIME, updated_at DATETIME)`,
 			`CREATE TABLE asset_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, organization_id INTEGER NOT NULL, name TEXT NOT NULL, created_at DATETIME, updated_at DATETIME)`,
 			`CREATE TABLE asset_sections (id INTEGER PRIMARY KEY AUTOINCREMENT, organization_id INTEGER NOT NULL, asset_group_id INTEGER, name TEXT NOT NULL, created_at DATETIME, updated_at DATETIME)`,
-			`CREATE TABLE asset_units (id INTEGER PRIMARY KEY AUTOINCREMENT, organization_id INTEGER NOT NULL, asset_section_id INTEGER NOT NULL, name TEXT NOT NULL, created_at DATETIME, updated_at DATETIME)`,
+			`CREATE TABLE asset_units (id INTEGER PRIMARY KEY AUTOINCREMENT, organization_id INTEGER NOT NULL, asset_section_id INTEGER NOT NULL, name TEXT NOT NULL, boundary TEXT, created_at DATETIME, updated_at DATETIME)`,
 		} {
 			if err := db.Exec(statement).Error; err != nil {
 				t.Fatal(err)
@@ -197,6 +197,7 @@ func TestAdminRoutesRequireAdminRole(t *testing.T) {
 		{http.MethodDelete, "/api/admin/farms/1", ""},
 		{http.MethodDelete, "/api/admin/fields/1", ""},
 		{http.MethodDelete, "/api/admin/zones/1", ""},
+		{http.MethodPut, "/api/admin/zones/1/boundary", `{"boundary":null}`},
 		{http.MethodPut, "/api/admin/devices/own/zone", `{"zoneId":null}`},
 	} {
 		fixture.expect(t, farmer, route[0], route[1], route[2], http.StatusForbidden)
@@ -365,6 +366,22 @@ func TestAdminManagesLocations(t *testing.T) {
 	}
 	if list := locations(fixture.admin); !strings.Contains(list, `"name":"Farm"`) || !strings.Contains(list, `"organizationId":2`) {
 		t.Fatalf("administrator misses locations in %s", list)
+	}
+
+	boundary := path("zones/%d/boundary", zone)
+	corners := `"boundary":[[44.1,18.1],[44.1,18.2],[44.2,18.2]]`
+	for _, invalid := range []string{`[]`, `[[44,18],[44,19]]`, `[[44,18],[44,19],[91,18]]`, `[[44,18],[44,19],[44]]`, `[[44,18],[44,19],[45,18,1]]`, `"x"`} {
+		admin(http.MethodPut, boundary, `{"boundary":`+invalid+`}`, http.StatusBadRequest)
+	}
+	admin(http.MethodPut, "/api/admin/zones/99/boundary", "{"+corners+"}", http.StatusNotFound)
+	admin(http.MethodPut, boundary, "{"+corners+"}", http.StatusNoContent)
+	admin(http.MethodPatch, path("zones/%d", zone), `{"name":"A"}`, http.StatusNoContent)
+	if list := locations(fixture.admin); !strings.Contains(list, `"name":"A",`+corners) {
+		t.Fatalf("boundary missing in %s", list)
+	}
+	admin(http.MethodPut, boundary, `{"boundary":null}`, http.StatusNoContent)
+	if list := locations(fixture.admin); strings.Contains(list, "boundary") {
+		t.Fatalf("boundary still in %s", list)
 	}
 
 	const device = "/api/admin/devices/own/zone"

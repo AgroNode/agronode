@@ -82,8 +82,9 @@ type fieldResponse struct {
 }
 
 type zoneResponse struct {
-	ID   uint   `json:"id"`
-	Name string `json:"name"`
+	ID       uint         `json:"id"`
+	Name     string       `json:"name"`
+	Boundary [][2]float64 `json:"boundary,omitempty"`
 }
 
 // listLocations returns farms with their fields and zones.
@@ -102,7 +103,7 @@ func (handler *organizationHandler) listLocations(ctx *gin.Context) {
 
 	zones := make(map[uint][]zoneResponse)
 	for _, zone := range locations.Zones {
-		zones[zone.FieldID] = append(zones[zone.FieldID], zoneResponse{ID: zone.ID, Name: zone.Name})
+		zones[zone.FieldID] = append(zones[zone.FieldID], zoneResponse{ID: zone.ID, Name: zone.Name, Boundary: zone.Boundary})
 	}
 	fields := make(map[uint][]fieldResponse)
 	for _, field := range locations.Fields {

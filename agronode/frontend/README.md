@@ -31,6 +31,8 @@ Vite writes these into the bundle, so rebuild after changing them.
 |---|---|
 | `VITE_API_BASE_URL` | Backend address, also used for WebSocket. Default: `http://localhost:8080` |
 | `VITE_DEFAULT_LOGIN_EMAIL` | Optional: fills in the email on the login page |
+| `VITE_MAP_TILE_URL` | Optional: another map background, like `https://tiles.example.com/{z}/{x}/{y}.png`. Default: OpenStreetMap |
+| `VITE_MAP_ATTRIBUTION` | Source shown on that map (HTML) |
 
 `Dockerfile` serves the build with `vite preview` for local use. `Dockerfile.prod` serves it with nginx on port 8080 and requires `VITE_API_BASE_URL`.
 

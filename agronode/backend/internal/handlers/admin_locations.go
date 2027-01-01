@@ -13,6 +13,11 @@ type deviceZoneRequest struct {
 	ZoneID *uint `json:"zoneId"`
 }
 
+type zoneBoundaryRequest struct {
+	// Null removes the zone from the map.
+	Boundary [][]float64 `json:"boundary"`
+}
+
 func registerAdminLocationRoutes(admin *gin.RouterGroup, handler *adminHandler) {
 	admin.POST("/organizations/:id/farms", handler.createLocation(repositories.FarmLevel))
 	admin.POST("/farms/:id/fields", handler.createLocation(repositories.FieldLevel))
@@ -23,6 +28,7 @@ func registerAdminLocationRoutes(admin *gin.RouterGroup, handler *adminHandler) 
 		admin.PATCH(path, handler.renameLocation(level))
 		admin.DELETE(path, handler.deleteLocation(level))
 	}
+	admin.PUT("/zones/:id/boundary", handler.setZoneBoundary)
 	admin.PUT("/devices/:deviceId/zone", handler.setDeviceZone)
 }
 
@@ -67,4 +73,13 @@ func (handler *adminHandler) setDeviceZone(ctx *gin.Context) {
 		return
 	}
 	handler.finish(ctx, handler.service.SetDeviceZone(ctx.Request.Context(), ctx.Param("deviceId"), req.ZoneID))
+}
+
+func (handler *adminHandler) setZoneBoundary(ctx *gin.Context) {
+	var req zoneBoundaryRequest
+	id, ok := pathID(ctx)
+	if !ok || !bindJSON(ctx, &req) {
+		return
+	}
+	handler.finish(ctx, handler.service.SetZoneBoundary(ctx.Request.Context(), id, req.Boundary))
 }

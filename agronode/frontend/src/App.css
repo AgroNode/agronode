@@ -321,6 +321,52 @@ textarea.control { padding: 10px 12px; font-weight: 400; resize: vertical; }
 .settings-control { flex: 0 1 280px; }
 
 /* Management */
+/* Zones */
+.zones { display: flex; flex-direction: column; gap: 32px; }
+.zone-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 16px; padding: 0; list-style: none; }
+.zone { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 16px 20px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); overflow-wrap: anywhere; }
+.zone-alarm { border-color: var(--alarm); }
+.zone h4 { margin: 0; font-size: 16px; font-weight: 600; }
+.zone-device + .zone-device { padding-top: 12px; border-top: 1px solid var(--line); }
+.zone-device .link { overflow-wrap: anywhere; }
+.zone-device dl { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.zone-device dl > div { display: flex; justify-content: space-between; gap: 16px; }
+.zone-device dt { color: var(--text-soft); }
+.zone-device dd { font-weight: 600; text-align: right; }
+.zone-limit { display: block; font-size: 13px; font-weight: 400; }
+.stale .zone-device dd:not(.value-alarm) { color: var(--text-muted); }
+
+/* Map */
+.map-frame { position: relative; isolation: isolate; }
+/* Two classes, because Leaflet's own styles load after these. */
+.map-frame .map { height: clamp(320px, 62vh, 640px); border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-deep); font: inherit; }
+[data-theme='dark'] .map-street .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.85); }
+.map-tools { display: flex; flex-wrap: wrap; gap: 12px; }
+.map-tools .control { flex: 0 1 360px; width: auto; }
+.map .map-zone { stroke: var(--brand); fill: var(--brand); fill-opacity: 0.18; }
+.map .map-zone-alarm { stroke: #d97706; fill: #d97706; }
+.map .map-draft { stroke: #2563eb; fill: #2563eb; fill-opacity: 0.2; }
+.map .map-draft-corner { stroke: #fff; fill: #2563eb; fill-opacity: 1; }
+.map-drawing .map { cursor: crosshair; }
+/* Clicks go to the map below, also where a zone or a device is. */
+.map-drawing .map .leaflet-interactive { pointer-events: none; }
+.map .leaflet-tooltip { padding: 4px 8px; border-color: var(--line); background: var(--surface); color: var(--text); font: 500 14px/1.4 var(--font-body); box-shadow: none; }
+.map .leaflet-tooltip::before { display: none; }
+.map .map-zone-name { padding: 1px 8px; }
+.map-device-online { --state: #16a34a; }
+.map-device-alarm { --state: #f59e0b; }
+.map-device-offline { --state: #64748b; }
+.map-device { border: 3px solid #fff; border-radius: 50%; background: var(--state); box-shadow: 0 0 0 1px #0f172a; }
+.map .leaflet-bar a { width: var(--control-height); height: var(--control-height); border-color: var(--line); background: var(--surface); color: var(--text); line-height: var(--control-height); }
+.map-frame .map .leaflet-control-attribution { background: var(--surface); color: var(--text-soft); }
+.map-frame .map .leaflet-control-attribution a { color: var(--link); }
+.map-show-all { position: absolute; z-index: 1000; left: 12px; bottom: 12px; background: var(--surface); }
+.map-notice { position: absolute; z-index: 1000; top: 12px; left: 72px; max-width: 320px; padding: 8px 12px; border-radius: var(--radius); background: var(--surface); }
+.map-details { position: absolute; z-index: 1001; top: 12px; right: 12px; display: flex; flex-direction: column; gap: 12px; width: 320px; max-height: calc(100% - 24px); padding: 16px 20px; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); overflow-wrap: anywhere; }
+.map-legend { display: flex; flex-wrap: wrap; gap: 4px 20px; padding: 0; list-style: none; color: var(--text-soft); }
+.map-key { display: flex; align-items: center; gap: 8px; }
+.map-key::before { content: ''; width: 14px; height: 14px; border-radius: 50%; background: var(--state); }
+
 .management { display: flex; flex-direction: column; gap: 40px; }
 .manage-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
 .manage-form .field { flex: 0 1 360px; }
@@ -363,6 +409,8 @@ textarea.control { padding: 10px 12px; font-weight: 400; resize: vertical; }
 
 /* Phone */
 @media (max-width: 820px) {
+  .map-details { position: static; width: auto; max-height: none; margin-top: 12px; }
+  .map-frame .map { height: 60vh; }
   .app { padding-bottom: 60px; }
   /* iOS zooms into fields with smaller text. */
   .control { font-size: 16px; }

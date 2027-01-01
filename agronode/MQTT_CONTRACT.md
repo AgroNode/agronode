@@ -47,9 +47,16 @@ Devices MUST send per-sensor telemetry in this format:
   "deviceId": "esp32-lab",
   "sensorId": "dht11-temp",
   "timestamp": 1715539200,
+  "version": 1,
+  "meta": {
+    "fw": "1.0.0",
+    "ip": "192.168.1.50",
+    "rssi": -61,
+    "uptime": 3600,
+    "gps": { "lat": 44.756, "lon": 19.214 }
+  },
   "sensors": {
-    "dht11-temp": 24.5,
-    "dht11-humidity": 60.5
+    "dht11-temp": 24.5
   }
 }
 ```
@@ -59,6 +66,8 @@ Devices MUST send per-sensor telemetry in this format:
 - `sensorId` (optional): which sensor sent this reading (e.g., `dht11-temp`, `dht11-humidity`, `co2`, `signal_strength`)
 - `timestamp` (optional): Unix timestamp in seconds
 - `sensors` (required): map of sensor names to numeric values
+- `meta` (optional): firmware version, IP address, WiFi signal in dBm and seconds since start
+- `meta.gps` (optional): position in degrees, `lat` and `lon` as numbers. The backend keeps the last valid one. A position that is incomplete, out of range or `0, 0` is ignored; the reading is still saved
 
 ### Custom Sensor IDs
 

@@ -37,3 +37,11 @@ services:
       MQTT_PASSWORD: ${MQTT_PASSWORD:?set MQTT_PASSWORD for the backend broker account}
       VERNEMQ_WEBHOOK_ADDR: ":9090"
       DEVICE_REGISTRATION_REQUIRE_HTTPS: "true"
+
+  # Only with --profile demo. Needs DEMO_PROVISIONING_TOKEN and DEMO_API_URL on the first start (see docs/DEMO_DEVICE.md).
+  demo-device:
+    environment:
+      MQTT_PORT: ${DEMO_MQTT_PORT:-8883}
+      MQTT_CA_FILE: /certs/ca.crt
+    volumes:
+      - ./infra/vernemq/certs/ca.crt:/certs/ca.crt:ro

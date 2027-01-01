@@ -37,6 +37,7 @@ func (repository *TelemetryRepository) SaveTelemetry(ctx context.Context, readin
 			IP:       reading.Meta.IP,
 			RSSI:     reading.Meta.RSSI,
 			Uptime:   reading.Meta.Uptime,
+			GPS:      (*models.Position)(reading.Meta.GPS),
 		}
 	}
 

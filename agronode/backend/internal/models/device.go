@@ -7,6 +7,7 @@ type DeviceMetadata struct {
 	Battery        *float64          `json:"battery,omitempty"`
 	SignalStrength *float64          `json:"signalStrength,omitempty"`
 	Hardware       map[string]string `json:"hardware,omitempty"`
+	GPS            *Position         `json:"gps,omitempty"`
 }
 
 type DeviceShadowState map[string]any

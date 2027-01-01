@@ -136,8 +136,6 @@ type SeriesQuery struct {
 	SensorID  string
 	Start     *time.Time
 	End       *time.Time
-	// LatestPerSensor returns only the newest point per sensor and device.
-	LatestPerSensor bool
 	// Limit keeps only the newest points; zero means no limit.
 	Limit int
 }
@@ -193,14 +191,7 @@ func (store *SensorSeriesStore) Query(ctx context.Context, q SeriesQuery) ([]Ser
 			return nil, err
 		}
 
-		seen := map[string]bool{}
 		for _, row := range rows {
-			if q.LatestPerSensor {
-				if seen[row.DeviceID] {
-					continue
-				}
-				seen[row.DeviceID] = true
-			}
 			points = append(points, SeriesPoint{SensorID: table.SensorID, DeviceID: row.DeviceID, Value: row.Value, Time: row.Time})
 		}
 	}
@@ -209,5 +200,33 @@ func (store *SensorSeriesStore) Query(ctx context.Context, q SeriesQuery) ([]Ser
 	if q.Limit > 0 && len(points) > q.Limit {
 		points = points[:q.Limit]
 	}
+	return points, nil
+}
+
+// Latest returns the newest point of every sensor of the devices, newest first. It reads one row per device and
+// sensor through the index, however long the history is.
+func (store *SensorSeriesStore) Latest(ctx context.Context, deviceIDs []string) ([]SeriesPoint, error) {
+	tables, err := store.tables(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+
+	points := []SeriesPoint{}
+	for _, table := range tables {
+		for _, deviceID := range deviceIDs {
+			var rows []struct {
+				Value float64
+				Time  time.Time
+			}
+			if err := store.timeseries.WithContext(ctx).Table(table.TableName).Select("value, time").
+				Where("device_id = ?", deviceID).Order("time DESC").Limit(1).Scan(&rows).Error; err != nil {
+				return nil, err
+			}
+			for _, row := range rows {
+				points = append(points, SeriesPoint{SensorID: table.SensorID, DeviceID: deviceID, Value: row.Value, Time: row.Time})
+			}
+		}
+	}
+	sort.SliceStable(points, func(i, j int) bool { return points[i].Time.After(points[j].Time) })
 	return points, nil
 }

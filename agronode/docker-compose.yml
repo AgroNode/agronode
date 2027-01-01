@@ -247,6 +247,8 @@ services:
       dockerfile: Dockerfile
       args:
         VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://api.${TRAEFIK_DOMAIN:-agronode.localhost}}
+        VITE_MAP_TILE_URL: ${VITE_MAP_TILE_URL:-}
+        VITE_MAP_ATTRIBUTION: ${VITE_MAP_ATTRIBUTION:-}
     container_name: agronode-frontend
     restart: unless-stopped
     depends_on:
@@ -289,28 +291,27 @@ services:
       - agronode-net
 
   demo-device:
-    image: eclipse-mosquitto:2
+    image: agronode-demo-device:latest
+    build:
+      context: ./infra/demo-device
     container_name: agronode-demo-device
+    init: true
     profiles:
       - demo
     environment:
+      # Registers once with a code from the dashboard. Without a code it connects anonymously as DEVICE_ID.
+      PROVISIONING_TOKEN: ${DEMO_PROVISIONING_TOKEN:-}
+      API_URL: ${DEMO_API_URL:-}
       DEVICE_ID: ${DEMO_DEVICE_ID:-demo-device-1}
       PUBLISH_INTERVAL_SECONDS: ${DEMO_PUBLISH_INTERVAL_SECONDS:-15}
-
-      # demo device connects to VerneMQ
+      GPS_LAT: ${DEMO_GPS_LAT:-44.756}
+      GPS_LON: ${DEMO_GPS_LON:-19.214}
       MQTT_HOST: ${DEMO_MQTT_HOST:-vernemq}
       MQTT_PORT: ${DEMO_MQTT_PORT:-1883}
-
     volumes:
-      - ./infra/demo-device/publisher.sh:/demo/publisher.sh:ro
-
-    command:
-      - sh
-      - /demo/publisher.sh
-
+      - demo-device-data:/data
     depends_on:
       - vernemq
-
     networks:
       - agronode-net
 
@@ -328,3 +329,4 @@ volumes:
   promtail-positions:
   alertmanager-data:
   ollama-data:
+  demo-device-data:

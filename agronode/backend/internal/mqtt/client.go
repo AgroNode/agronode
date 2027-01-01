@@ -34,6 +34,8 @@ type DeviceMeta struct {
 	IP       string `json:"ip"`
 	RSSI     int    `json:"rssi"`
 	Uptime   uint64 `json:"uptime"`
+	// Raw, so an unusable position never costs the reading it came with.
+	GPS json.RawMessage `json:"gps"`
 }
 
 type TelemetryConsumer = inbound.TelemetryIngestor
@@ -353,6 +355,7 @@ func (client *Client) handleMessage(_ paho.Client, message paho.Message) {
 			IP:       payload.Meta.IP,
 			RSSI:     payload.Meta.RSSI,
 			Uptime:   payload.Meta.Uptime,
+			GPS:      parsePosition(payload.Meta.GPS),
 		}
 	}
 
@@ -478,6 +481,19 @@ func parseTelemetryPayload(payloadBytes []byte) (telemetryPayload, error) {
 	}
 
 	return payload, nil
+}
+
+// parsePosition returns nil unless both coordinates are present and valid.
+func parsePosition(raw json.RawMessage) *domaintelemetry.Position {
+	var gps struct{ Lat, Lon *float64 }
+	if len(raw) == 0 || json.Unmarshal(raw, &gps) != nil || gps.Lat == nil || gps.Lon == nil {
+		return nil
+	}
+	position := domaintelemetry.Position{Lat: *gps.Lat, Lon: *gps.Lon}
+	if !position.IsValid() {
+		return nil
+	}
+	return &position
 }
 
 func parseTimestamp(rawTimestamp json.RawMessage) (int64, error) {

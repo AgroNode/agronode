@@ -14,6 +14,19 @@ type DeviceMetadata struct {
 	IP       string
 	RSSI     int
 	Uptime   uint64
+	GPS      *Position
+}
+
+// Position is a place on the map in degrees (WGS 84).
+type Position struct {
+	Lat float64
+	Lon float64
+}
+
+// IsValid also refuses 0,0, which GPS modules report while they have no fix.
+func (position Position) IsValid() bool {
+	return position.Lat >= -90 && position.Lat <= 90 && position.Lon >= -180 && position.Lon <= 180 &&
+		(position.Lat != 0 || position.Lon != 0)
 }
 
 type Reading struct {

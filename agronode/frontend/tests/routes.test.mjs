@@ -66,6 +66,7 @@ test('admin session renders the dashboard shell', () => {
   assert.match(html, /<nav[^>]*aria-label="Sections"/)
   assert.match(html, />Chat</)
   assert.match(html, />Management</)
+  assert.match(html, />Zones</)
   storage.delete('agronode.session')
 })
 
@@ -82,5 +83,6 @@ test('organization session renders its dashboard rather than the admin shell', (
   assert.match(html, /Organization 7/)
   assert.doesNotMatch(html, />Chat</)
   assert.doesNotMatch(html, />Management</)
+  assert.match(html, />Zones</)
   storage.delete('agronode.session')
 })

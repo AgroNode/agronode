@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"agronode/backend/internal/models"
+	"agronode/backend/internal/tenancy"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
@@ -157,5 +158,65 @@ func TestGormTelemetryRepository_PerSensorTables(t *testing.T) {
 
 	if _, err := repository.GetLatestByDeviceID(ctx, "unknown"); err != ErrNotFound {
 		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}
+
+func TestGormTelemetryRepository_ListOverview(t *testing.T) {
+	relationalDB := newTestTelemetryDB(t)
+	repository := NewGormTelemetryRepository(relationalDB, newTestTimescaleDB(t))
+	ctx := context.Background()
+	if err := relationalDB.Exec(`CREATE TABLE sensor_triggers (id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL, sensor_id TEXT NOT NULL,
+		min_value REAL, max_value REAL, target_device_id TEXT, fuzzy_config TEXT, updated_at DATETIME)`).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	one, two, zone, limit := uint(1), uint(2), uint(5), 30.0
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, row := range []any{
+		&models.Device{DeviceID: "own", OrganizationID: &one, ZoneID: &zone, Status: models.DeviceStatusOnline, Metadata: models.DeviceMetadata{GPS: &models.Position{Lat: 44.1, Lon: 18.2}}},
+		&models.Device{DeviceID: "silent", OrganizationID: &one, Status: models.DeviceStatusUnknown},
+		&models.Device{DeviceID: "foreign", OrganizationID: &two},
+		&models.Sensor{DeviceID: "own", SensorID: "co2", CreatedAt: now, UpdatedAt: now},
+		&models.SensorTriggerEntity{DeviceID: "own", SensorID: "temperature", MaxValue: &limit},
+		&models.SensorTriggerEntity{DeviceID: "foreign", SensorID: "temperature", MaxValue: &limit},
+	} {
+		if err := relationalDB.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The newest value is saved first, so the order of rows cannot decide.
+	for _, reading := range []struct {
+		device string
+		value  float64
+		age    time.Duration
+	}{{"own", 31, 0}, {"own", 20, time.Hour}, {"foreign", 99, 0}} {
+		if err := repository.Save(ctx, models.TelemetryReading{DeviceID: reading.device, Sensors: map[string]float64{"temperature": reading.value}, CreatedAt: now.Add(-reading.age)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	devices, err := repository.ListOverview(tenancy.WithOrganizationID(ctx, one))
+	if err != nil || len(devices) != 2 || devices[0].DeviceID != "own" || devices[1].DeviceID != "silent" {
+		t.Fatalf("unexpected devices %+v (%v)", devices, err)
+	}
+	if devices[0].ZoneID == nil || *devices[0].ZoneID != zone || devices[0].Status != models.DeviceStatusOnline || len(devices[1].Sensors) != 0 {
+		t.Fatalf("unexpected device state %+v", devices)
+	}
+	if devices[0].GPS == nil || devices[0].GPS.Lon != 18.2 || devices[1].GPS != nil {
+		t.Fatalf("unexpected positions %+v", devices)
+	}
+	sensors := devices[0].Sensors
+	if len(sensors) != 2 || sensors[0].SensorID != "co2" || sensors[0].Value != nil || sensors[0].At != nil {
+		t.Fatalf("a sensor without readings must be listed without a value: %+v", sensors)
+	}
+	if *sensors[1].Value != 31 || !sensors[1].At.Equal(now) || sensors[1].Min != nil || *sensors[1].Max != limit {
+		t.Fatalf("unexpected temperature %+v", sensors[1])
+	}
+
+	if all, err := repository.ListOverview(ctx); err != nil || len(all) != 3 {
+		t.Fatalf("unscoped overview has %d devices (%v)", len(all), err)
+	}
+	if none, err := repository.ListOverview(tenancy.WithOrganizationID(ctx, 9)); err != nil || none == nil || len(none) != 0 {
+		t.Fatalf("empty overview %v (%v)", none, err)
 	}
 }

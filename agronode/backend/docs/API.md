@@ -73,6 +73,7 @@ These routes require the role `admin`; other accounts get `403`. They cover all 
 | `PATCH /api/admin/farms/:id`, `/fields/:id`, `/zones/:id` | `{ "name": "New name" }` | `204` |
 | `DELETE /api/admin/farms/:id`, `/fields/:id`, `/zones/:id` | | `204` |
 | `PUT /api/admin/devices/:deviceId/zone` | `{ "zoneId": 5 }`, or `null` for no zone | `204` |
+| `PUT /api/admin/zones/:id/boundary` | `{ "boundary": [[44.1, 18.1], [44.1, 18.2], [44.2, 18.2]] }`, or `null` to take it off the map | `204` |
 
 - A password has at least 8 characters and at most 72 bytes.
 - Deleting an account or changing its password ends its sessions immediately.
@@ -80,6 +81,7 @@ These routes require the role `admin`; other accounts get `403`. They cover all 
 - Moving a device also moves its past readings and its own limits, and clears its zone.
 - A zone accepts only devices of its own organization (`404` otherwise).
 - A name is unique at its level: farms in an organization, fields in a farm, zones in a field.
+- A boundary lists the corners of a zone in order as `[latitude, longitude]`, 3 to 200 of them (`400` otherwise).
 - A farm, field or zone can be deleted only while nothing is inside it.
 
 Possible errors:
@@ -94,7 +96,7 @@ Possible errors:
 
 ### GET /api/locations
 
-Returns farms with their fields (or greenhouses) and zones, sorted by name. An organization account gets only its own; an administrator gets all, or those of `X-Organization-ID`. The `zoneId` of a device points to a zone here.
+Returns farms with their fields (or greenhouses) and zones, sorted by name. An organization account gets only its own; an administrator gets all, or those of `X-Organization-ID`. The `zoneId` of a device points to a zone here. `boundary` holds the corners of a zone as `[latitude, longitude]` and is left out until it is drawn.
 
 Response: `200 OK`
 
@@ -105,7 +107,31 @@ Response: `200 OK`
     "organizationId": 1,
     "name": "Home farm",
     "fields": [
-      { "id": 1, "name": "Greenhouse 1", "zones": [{ "id": 5, "name": "Zone A" }] }
+      { "id": 1, "name": "Greenhouse 1", "zones": [{ "id": 5, "name": "Zone A", "boundary": [[44.1, 18.1], [44.1, 18.2], [44.2, 18.2]] }] }
+    ]
+  }
+]
+```
+
+---
+
+## Overview
+
+### GET /api/overview
+
+Returns every device in scope with the last value and the limits of each sensor, sorted by `deviceId`. `gps` is the last position the device sent. `zoneId`, `gps`, `min` and `max` are left out when not set, `value` and `at` before the first reading.
+
+Response: `200 OK`
+
+```json
+[
+  {
+    "deviceId": "esp32-lab",
+    "zoneId": 5,
+    "status": "online",
+    "gps": { "lat": 44.15, "lon": 18.15 },
+    "sensors": [
+      { "sensorId": "temperature", "value": 24.5, "at": "2026-06-01T12:00:00Z", "min": 18, "max": 30 }
     ]
   }
 ]

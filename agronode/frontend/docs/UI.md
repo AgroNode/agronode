@@ -16,6 +16,7 @@ The sidebar lists devices and holds the organization, language, settings and log
 
 | Screen | Content |
 |---|---|
+| Zones | Map with the zones and devices, below it every farm, field and zone with its devices, their last values, and alarms. Devices without a zone are at the end |
 | Overview | Alarms, current value of every sensor with its limits and trend of the last hour, recent trigger events, device details |
 | Telemetry | Graph with period and sensor choice, statistics, trigger events, CSV export |
 | Sensors | Value, limits and last reading of every sensor, and a switch that stops or starts its data |
@@ -34,6 +35,7 @@ The fuzzy editor is described in [FUZZY_TRIGGERS_GUIDE.md](../../docs/FUZZY_TRIG
 - **Live data.** The graph shows the last hour. New readings are added in batches every 0.5 seconds.
 - **History.** Hour, day, week, month, year or custom dates. The graph uses averages from the backend when available, otherwise a thinned-out set of readings. It breaks where the device was silent.
 - **Locations.** A device stands in a zone, shown as farm / field / zone. The location filter above the devices appears once a farm exists.
+- **Map.** A device stands where its GPS says, or in the middle of its zone when it sends no GPS. Devices with neither are named below the map. Administrators draw a zone by clicking its corners.
 - **Moving a device.** It loses its zone. Its past readings and its own limits move with it. A device linked with another one by a rule cannot be moved until that rule is changed.
 - **Starting and stopping data.** The switch sends a command to the board. An error is shown if the command is not confirmed. The state is kept only until the page is reloaded; after that the data is shown as started.
 
@@ -46,6 +48,8 @@ The fuzzy editor is described in [FUZZY_TRIGGERS_GUIDE.md](../../docs/FUZZY_TRIG
 | `GET /api/data/:id/aggregate`, `/api/data/:id/trigger-events` | Averages and events in history |
 | `/api/triggers/...` | Limits, fuzzy settings and preview |
 | `GET /api/locations` | Farms, fields and zones |
+| `GET /api/overview` | Position, last value and limits of every device, for Zones |
+| `tile.openstreetmap.org` | Map background. The browser loads it directly, so this service sees which area is viewed |
 | `/api/admin/...`, `/api/devices/:id/lifecycle`, `/api/devices/provisioning-tokens` | Management |
 | `/ws/telemetry`, `/ws/devices` | Live readings and device status |
 | `/ws/admin/chat` | Chat |

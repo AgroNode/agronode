@@ -18,7 +18,7 @@ Devices from before provisioning have no credentials and cannot connect to the s
 2. Call `POST /api/devices/:deviceId/credentials/rotate`.
 3. On the serial console: `PROVISION <deviceId> <password>`. The id may contain letters, digits, `-`, `_` and `.`, up to 63 characters.
 
-The `esp32_dht22_publisher` sketch is the only firmware here that supports TLS and credentials. The `demo` profile publishes anonymously and does not work with the secure broker.
+The `esp32_dht22_publisher` sketch is the only firmware here that supports TLS and credentials. A simulated device for the secure broker is described in [DEMO_DEVICE.md](DEMO_DEVICE.md).
 
 ## Issue a token with curl
 ```bash

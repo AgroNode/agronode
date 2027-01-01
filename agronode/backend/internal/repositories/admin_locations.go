@@ -160,3 +160,13 @@ func (repository *GormAdminRepository) SetDeviceZone(ctx context.Context, device
 	}
 	return ErrLocationNotFound
 }
+
+// SetZoneBoundary stores the corners of a zone on the map; nil removes them.
+func (repository *GormAdminRepository) SetZoneBoundary(ctx context.Context, zoneID uint, boundary [][2]float64) error {
+	result := repository.database.WithContext(ctx).Model(&models.Zone{}).Where("id = ?", zoneID).
+		Select("boundary", "updated_at").Updates(&models.Zone{Boundary: boundary, UpdatedAt: time.Now()})
+	if result.Error == nil && result.RowsAffected == 0 {
+		return ErrLocationNotFound
+	}
+	return result.Error
+}

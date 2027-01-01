@@ -528,6 +528,7 @@ func (service *TelemetryService) IngestTelemetry(context context.Context, teleme
 			IP:       telemetry.Meta.IP,
 			RSSI:     telemetry.Meta.RSSI,
 			Uptime:   telemetry.Meta.Uptime,
+			GPS:      (*models.Position)(telemetry.Meta.GPS),
 		}
 	}
 
@@ -719,6 +720,14 @@ func (service *TelemetryService) GetLatestTelemetryByDeviceID(context context.Co
 	return service.repository.GetLatestByDeviceID(context, deviceID)
 }
 
+// GetOverview returns the current state of every device in scope.
+func (service *TelemetryService) GetOverview(context context.Context) ([]repositories.DeviceOverview, error) {
+	if service.repository == nil {
+		return nil, errors.New("telemetry repository is not configured")
+	}
+	return service.repository.ListOverview(context)
+}
+
 func validateTelemetryReading(reading models.TelemetryReading) error {
 	return toDomainReading(reading).Validate()
 }
@@ -736,6 +745,7 @@ func toDomainReading(reading models.TelemetryReading) domaintelemetry.Reading {
 			IP:       reading.Meta.IP,
 			RSSI:     reading.Meta.RSSI,
 			Uptime:   reading.Meta.Uptime,
+			GPS:      (*domaintelemetry.Position)(reading.Meta.GPS),
 		}
 	}
 

@@ -26,7 +26,8 @@ import {
   useTriggerPreview,
 } from '../features/triggers'
 import { useOrganizations } from '../features/organizations'
-import { fetchLocations, LocationFilter, useLocationFilter } from '../features/locations'
+import { fetchLocations, locationsQueryKey, LocationFilter, useLocationFilter } from '../features/locations'
+import { ZonesPanel } from '../features/zones'
 import { ManagementPanel } from '../features/management'
 import { AdminChatPanel } from '../features/admin-chat'
 import { limitState, SensorsPanel } from '../features/sensors'
@@ -42,9 +43,11 @@ import type { Farm } from '../types/location'
 import type { DeviceSensor, TelemetryAggregate, TelemetryReading, TriggerExecutionEvent, TriggerListItem } from '../types/telemetry'
 
 type Tab = 'overview' | 'telemetry' | 'sensors' | 'triggers' | 'chat'
-type View = Tab | 'settings' | 'management' | 'fuzzy'
+type View = Tab | 'settings' | 'management' | 'zones' | 'fuzzy'
 
 const NO_FARMS: Farm[] = []
+
+const GENERAL_TITLES = { settings: 'settings.title', management: 'manage.title', zones: 'zones.title' } as const satisfies Partial<Record<View, TranslationKey>>
 
 const TABS: Tab[] = ['overview', 'telemetry', 'sensors', 'triggers', 'chat']
 
@@ -215,7 +218,7 @@ export function DashboardPage() {
   }, [telemetry, liveData, dataMode, deviceStatuses, selectedDeviceId])
 
   const { data: farms = NO_FARMS } = useQuery({
-    queryKey: ['locations', activeOrganizationScope ?? null],
+    queryKey: locationsQueryKey(activeOrganizationScope),
     queryFn: () => fetchLocations(),
     enabled: session !== null,
   })
@@ -415,7 +418,7 @@ export function DashboardPage() {
   )
 
   const isEmpty = !isLoading && !error && devices.length === 0
-  const isGeneralPage = view === 'settings' || view === 'management'
+  const isGeneralPage = view === 'settings' || view === 'management' || view === 'zones'
   const isDevicePage = !isGeneralPage && !(isEmpty && view !== 'chat')
   const showsAllToggle = view === 'sensors'
 
@@ -457,6 +460,9 @@ export function DashboardPage() {
           <span className="wordmark"><Wordmark /></span>
           <button ref={menuCloseRef} type="button" className="link menu-close" onClick={() => setIsMenuOpen(false)}>{t('common.close')}</button>
         </div>
+        <button type="button" className="sidebar-link" aria-current={view === 'zones' ? 'page' : undefined} onClick={() => showView('zones')}>
+          {t('zones.title')}
+        </button>
         <DeviceSelector
           devices={devices.filter((deviceId) => locationFilter.matches(deviceZones[deviceId]))}
           locations={deviceLocations}
@@ -501,7 +507,7 @@ export function DashboardPage() {
         ) : (
           <>
             <header className="page-header">
-              {isGeneralPage ? <h1>{t(view === 'settings' ? 'settings.title' : 'manage.title')}</h1> : isDevicePage && (
+              {isGeneralPage ? <h1>{t(GENERAL_TITLES[view])}</h1> : isDevicePage && (
                 <div>
                   <h1>{selectedDeviceId || t(view === 'chat' ? 'tab.chat' : 'overview.loadingTitle')}</h1>
                   <DeviceStatusLine
@@ -533,6 +539,19 @@ export function DashboardPage() {
                 organizationControl={organizationControl}
                 onLogout={() => clearSession()}
               />
+            ) : view === 'zones' ? (
+              <>
+                {connectionLost && <ConnectionBanner lastReadingAt={undefined} />}
+                <ZonesPanel
+                  scope={activeOrganizationScope}
+                  organizations={organizations}
+                  live={snapshots}
+                  statuses={deviceStatuses}
+                  isStale={telemetryLost}
+                  onOpenDevice={handleSelectDevice}
+                  onManage={isAdmin ? () => showView('management') : undefined}
+                />
+              </>
             ) : view === 'management' && isAdmin ? (
               <ManagementPanel
                 onOrganizationsChanged={() => setOrganizationsVersion((version) => version + 1)}

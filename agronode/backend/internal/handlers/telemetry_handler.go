@@ -22,6 +22,7 @@ type TelemetryQueryService interface {
 	GetTelemetryByDeviceIDWithDateFilter(context.Context, string, string, *time.Time, *time.Time) ([]models.TelemetryReading, error)
 	GetTelemetryHistory(context.Context, string, string, string, *time.Time, *time.Time, int) ([]models.TelemetryReading, error)
 	GetLatestTelemetryByDeviceID(context.Context, string) (models.TelemetryReading, error)
+	GetOverview(context.Context) ([]repositories.DeviceOverview, error)
 }
 
 type telemetryHandler struct {
@@ -42,6 +43,7 @@ type telemetryResponse struct {
 func RegisterTelemetryRoutes(api *gin.RouterGroup, logger *slog.Logger, service TelemetryQueryService) {
 	handler := &telemetryHandler{logger: logger, service: service}
 
+	api.GET("/overview", handler.getOverview)
 	api.GET("/data", handler.getAllData)
 	api.GET("/data/:deviceId", handler.getDataByDeviceID)
 	api.GET("/data/:deviceId/aggregate", handler.getAggregatedData)
@@ -296,4 +298,44 @@ func telemetryValueForKeys(reading models.TelemetryReading, keys ...string) (flo
 	}
 
 	return 0, false
+}
+
+type deviceOverviewResponse struct {
+	DeviceID string                   `json:"deviceId"`
+	ZoneID   *uint                    `json:"zoneId,omitempty"`
+	Status   string                   `json:"status"`
+	GPS      *models.Position         `json:"gps,omitempty"`
+	Sensors  []sensorOverviewResponse `json:"sensors"`
+}
+
+type sensorOverviewResponse struct {
+	SensorID string     `json:"sensorId"`
+	Value    *float64   `json:"value,omitempty"`
+	At       *time.Time `json:"at,omitempty"`
+	Min      *float64   `json:"min,omitempty"`
+	Max      *float64   `json:"max,omitempty"`
+}
+
+// getOverview returns the last value and the limits of every sensor of every device.
+func (handler *telemetryHandler) getOverview(context *gin.Context) {
+	requestContext, err := requestContextWithOrganizationScope(context)
+	if err != nil {
+		context.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	devices, err := handler.service.GetOverview(requestContext)
+	if err != nil {
+		handler.logger.Error("get overview failed", "error", err)
+		context.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch overview"})
+		return
+	}
+
+	responses := make([]deviceOverviewResponse, len(devices))
+	for i, device := range devices {
+		responses[i] = deviceOverviewResponse{DeviceID: device.DeviceID, ZoneID: device.ZoneID, Status: device.Status, GPS: device.GPS, Sensors: make([]sensorOverviewResponse, len(device.Sensors))}
+		for j, sensor := range device.Sensors {
+			responses[i].Sensors[j] = sensorOverviewResponse(sensor)
+		}
+	}
+	context.JSON(http.StatusOK, responses)
 }

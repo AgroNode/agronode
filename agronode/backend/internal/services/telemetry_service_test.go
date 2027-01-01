@@ -184,6 +184,10 @@ func TestTelemetryService_HistoryHonoursDatesWithoutPeriod(t *testing.T) {
 	}
 }
 
+func (repository *telemetryRepositoryStub) ListOverview(context.Context) ([]repositories.DeviceOverview, error) {
+	return nil, nil
+}
+
 func (repository *telemetryRepositoryStub) GetLatestByDeviceID(context.Context, string) (models.TelemetryReading, error) {
 	return models.TelemetryReading{}, nil
 }

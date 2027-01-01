@@ -551,6 +551,7 @@ func TestDeviceService_UpdateMetadataFromTelemetry(t *testing.T) {
 			IP:       "192.168.1.10",
 			RSSI:     -67,
 			Uptime:   456,
+			GPS:      &models.Position{Lat: 44.1, Lon: 18.2},
 		})
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
@@ -574,6 +575,22 @@ func TestDeviceService_UpdateMetadataFromTelemetry(t *testing.T) {
 
 		if repository.updateInput.Metadata.Hardware["uptimeSeconds"] != "456" {
 			t.Fatalf("expected uptimeSeconds %q, got %q", "456", repository.updateInput.Metadata.Hardware["uptimeSeconds"])
+		}
+
+		if gps := repository.updateInput.Metadata.GPS; gps == nil || *gps != (models.Position{Lat: 44.1, Lon: 18.2}) {
+			t.Fatalf("unexpected position %+v", gps)
+		}
+
+		// Later messages and registrations without a position keep the last known one.
+		if err := service.UpdateMetadataFromTelemetry(context.Background(), "esp32-lab", &models.DeviceMeta{RSSI: -50}); err != nil {
+			t.Fatal(err)
+		}
+		signal := -40.0
+		if _, err := service.RegisterDevice(context.Background(), "esp32-lab", "", "", "", models.DeviceMetadata{SignalStrength: &signal}, "", "", nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := repository.updateInput.Metadata; got.GPS == nil || *got.SignalStrength != signal {
+			t.Fatalf("position was lost: %+v", got)
 		}
 	})
 

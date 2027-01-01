@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"sort"
 	"time"
 
 	"agronode/backend/internal/models"
@@ -125,7 +126,7 @@ func (repository *GormTelemetryRepository) GetLatestByDeviceID(context context.C
 		return models.TelemetryReading{}, ErrNotFound
 	}
 
-	points, err := repository.series.Query(context, SeriesQuery{DeviceIDs: []string{deviceID}, LatestPerSensor: true})
+	points, err := repository.series.Latest(context, []string{deviceID})
 	if err != nil {
 		return models.TelemetryReading{}, err
 	}
@@ -139,6 +140,71 @@ func (repository *GormTelemetryRepository) GetLatestByDeviceID(context context.C
 	}
 
 	return newReading(deviceID, "", sensors, points[0].Time), nil
+}
+
+// ListOverview returns every device in scope with the newest value and the limits of each of its sensors.
+func (repository *GormTelemetryRepository) ListOverview(context context.Context) ([]DeviceOverview, error) {
+	query := repository.database.WithContext(context).Model(&models.Device{}).Select("device_id", "asset_unit_id", "status", "metadata")
+	if organizationID, ok := organizationIDFromContext(context); ok {
+		query = query.Where("organization_id = ?", organizationID)
+	}
+	var devices []models.Device
+	if err := query.Order("device_id ASC").Find(&devices).Error; err != nil {
+		return nil, err
+	}
+	if len(devices) == 0 {
+		return []DeviceOverview{}, nil
+	}
+
+	overviews := make([]DeviceOverview, len(devices))
+	deviceIDs := make([]string, len(devices))
+	sensors := make(map[string]map[string]*SensorOverview, len(devices))
+	for i, device := range devices {
+		overviews[i] = DeviceOverview{DeviceID: device.DeviceID, ZoneID: device.ZoneID, Status: device.Status, GPS: device.Metadata.GPS}
+		deviceIDs[i] = device.DeviceID
+		sensors[device.DeviceID] = map[string]*SensorOverview{}
+	}
+	sensorOf := func(deviceID, sensorID string) *SensorOverview {
+		if sensors[deviceID][sensorID] == nil {
+			sensors[deviceID][sensorID] = &SensorOverview{SensorID: sensorID}
+		}
+		return sensors[deviceID][sensorID]
+	}
+
+	var registered []models.Sensor
+	if err := repository.database.WithContext(context).Where("device_id IN ?", deviceIDs).Find(&registered).Error; err != nil {
+		return nil, err
+	}
+	for _, sensor := range registered {
+		sensorOf(sensor.DeviceID, sensor.SensorID)
+	}
+	var triggers []models.SensorTriggerEntity
+	if err := repository.database.WithContext(context).Select("device_id", "sensor_id", "min_value", "max_value").
+		Where("device_id IN ?", deviceIDs).Find(&triggers).Error; err != nil {
+		return nil, err
+	}
+	for _, trigger := range triggers {
+		sensor := sensorOf(trigger.DeviceID, trigger.SensorID)
+		sensor.Min, sensor.Max = trigger.MinValue, trigger.MaxValue
+	}
+	points, err := repository.series.Latest(context, deviceIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, point := range points {
+		sensor := sensorOf(point.DeviceID, point.SensorID)
+		value, at := point.Value, point.Time
+		sensor.Value, sensor.At = &value, &at
+	}
+
+	for i := range overviews {
+		overviews[i].Sensors = make([]SensorOverview, 0, len(sensors[overviews[i].DeviceID]))
+		for _, sensor := range sensors[overviews[i].DeviceID] {
+			overviews[i].Sensors = append(overviews[i].Sensors, *sensor)
+		}
+		sort.Slice(overviews[i].Sensors, func(a, b int) bool { return overviews[i].Sensors[a].SensorID < overviews[i].Sensors[b].SensorID })
+	}
+	return overviews, nil
 }
 
 func (repository *GormTelemetryRepository) readings(context context.Context, query SeriesQuery) ([]models.TelemetryReading, error) {
