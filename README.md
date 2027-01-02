@@ -4,6 +4,26 @@ AgroNode is an IoT telemetry platform for greenhouse and agriculture monitoring.
 
 It streams sensor data from ESP32 devices through MQTT, processes and stores telemetry in Go + PostgreSQL, and visualizes it in a React dashboard.
 
+## Screenshots
+
+![Device overview with current readings and allowed ranges](agronode/docs/screenshots/02-overview.png)
+
+| Zone map | Telemetry |
+| --- | --- |
+| ![Map with zones and devices colored by status](agronode/docs/screenshots/08-zone-map.png) | ![Live graph for each sensor](agronode/docs/screenshots/04-telemetry.png) |
+| **Automation rules** | **Alarm** |
+| ![Minimum and maximum limits for each sensor](agronode/docs/screenshots/06-automation.png) | ![Warning that the temperature is above its limit](agronode/docs/screenshots/03-alarm.png) |
+
+On a phone:
+
+<p>
+  <img src="agronode/docs/screenshots/12-phone-overview.png" alt="Device overview on a phone" width="240">
+  <img src="agronode/docs/screenshots/13-phone-telemetry.png" alt="Telemetry graphs on a phone" width="240">
+  <img src="agronode/docs/screenshots/14-phone-map.png" alt="Zone map on a phone" width="240">
+</p>
+
+The screenshots use sample data. More are in [agronode/docs/screenshots](agronode/docs/screenshots/).
+
 ## Architecture
 
 ESP32 -> VerneMQ (MQTT) -> Go Backend -> PostgreSQL -> React Frontend
